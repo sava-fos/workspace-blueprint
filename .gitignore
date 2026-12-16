@@ -1,0 +1,27 @@
+# Local machine state and disposable views
+/local/
+/.workspace/
+/NOW.md
+/DECISIONS.md
+/.codex/hooks.json
+/.claude/settings.local.json
+/.claude/skills
+/.agents/skills
+**/__pycache__/
+*.py[cod]
+.DS_Store
+Thumbs.db
+.venv/
+node_modules/
+# Keep credentials and operational stores out of project history
+.env
+.env.*
+!.env.example
+*.p12
+*.pfx
+*.key
+*.pem
+*.sqlite*
+*.db
+*.db-*
+*.bundle

@@ -1,0 +1,8 @@
+#!/usr/bin/env python3
+"""Shortcut for the project-local workspace CLI."""
+import runpy
+import sys
+from pathlib import Path
+
+sys.argv.insert(1, "map")
+runpy.run_path(str(Path(__file__).resolve().parents[1] / "workspace.py"), run_name="__main__")

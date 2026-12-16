@@ -1,0 +1,570 @@
+#!/usr/bin/env python3
+"""Small, project-local workspace tools. Source notes are ordinary Markdown."""
+
+from __future__ import annotations
+
+import argparse
+import hashlib
+import json
+import os
+import re
+import shlex
+import sqlite3
+import subprocess
+import sys
+import tempfile
+import time
+from contextlib import closing, contextmanager
+from datetime import date
+from pathlib import Path
+from urllib.parse import unquote
+
+ROOT = Path(__file__).resolve().parent
+STATES = ("Active", "Next", "Waiting", "Later")
+SOURCES = ("now", "decisions", "knowledge", "skills", "archive")
+VIEWS = ("NOW.md", "DECISIONS.md")
+
+
+def fail(message):
+    raise ValueError(message)
+
+
+def inside(path):
+    """Reject links even when they point back inside the project."""
+    if not path.is_relative_to(ROOT) or ".." in path.parts:
+        fail("Choose a path inside this project.")
+    current = ROOT
+    for part in path.relative_to(ROOT).parts:
+        current /= part
+        if current.is_symlink():
+            fail(f"Refusing to follow a link at {current.relative_to(ROOT)}.")
+    return path
+
+
+def text(path):
+    return inside(path).read_text(encoding="utf-8")
+
+
+def write(path, content, new=False):
+    inside(path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    if new:
+        with path.open("x", encoding="utf-8", newline="\n") as output:
+            output.write(content)
+        return
+    if path.exists() and text(path) == content:
+        return
+    with tempfile.NamedTemporaryFile(
+        mode="w", newline="\n", encoding="utf-8", dir=path.parent, delete=False
+    ) as output:
+        output.write(content)
+    tmp = Path(output.name)
+    try:
+        if path.exists():
+            tmp.chmod(path.stat().st_mode & 0o777)
+        os.replace(tmp, path)
+    finally:
+        tmp.unlink(missing_ok=True)
+
+
+def key(value):
+    if not re.fullmatch("[a-z0-9][a-z0-9-]{0,62}", value) or re.fullmatch(
+        "aux|nul|prn|con|com[0-9]|lpt[0-9]", value
+    ):
+        fail("Use a short, portable ID with lowercase letters, digits and hyphens.")
+    return value
+
+
+def line(value):
+    if not value.strip() or any(ord(c) < 32 for c in value):
+        fail("Expected a nonempty single line.")
+    return value.strip()
+
+
+def short(s, length=120):
+    return s if len(s) <= length else s[: length - 1].rstrip() + "…"
+
+
+def title(body):
+    found = re.search(r"^# (.+)$", body, re.M)
+    return found[1].strip() if found else ""
+
+
+def field(body, name):
+    match = re.search(r"^\*\*" + name + r"\*\*[ \t]+(.+)$", body, re.M)
+    return match[1].strip() if match else ""
+
+
+def replace_field(body, name, value):
+    pattern = r"^\*\*" + name + r"\*\*[ \t]+(.+)$"
+    if len(re.findall(pattern, body, re.M)) != 1:
+        fail(f"Expected exactly one **{name}** field. Check the original note.")
+    return re.sub(pattern, lambda _: f"**{name}** {line(value)}", body, flags=re.M)
+
+
+def git(*args):
+    env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
+    result = subprocess.run(
+        ["git", "--no-optional-locks", *args],
+        env=env,
+        cwd=ROOT,
+        timeout=12,
+        capture_output=True,
+        text=True,
+        errors="replace",
+    )
+    if result.returncode:
+        fail(result.stderr.strip() or "Git command failed.")
+    return result.stdout
+
+
+def has_git():
+    if not (ROOT / ".git").exists():
+        return False
+    try:
+        return Path(git("rev-parse", "--show-toplevel").strip()).resolve() == ROOT
+    except (OSError, ValueError):
+        return False
+
+
+def notes(folder):
+    for path in sorted(inside(ROOT / folder).glob("*.md")):
+        yield path.stem, text(path)
+
+
+def project():
+    return title(text(ROOT / "PROJECT.md")) or ROOT.name
+
+
+def seed_views():
+    threads = list(notes("now"))
+    board = ["# Open work", "", "Edit the notes in [now/](now/).", ""]
+    groups = {s: [] for s in (*STATES, "Needs review")}
+    for slug, body in threads:
+        state = field(body, "State")
+        groups.get(state, groups["Needs review"]).append(
+            f"- [{title(body) or slug}](<now/{slug}.md>) — {field(body, 'Next') or 'Next step missing'}"
+        )
+    for heading, values in groups.items():
+        if values:
+            board += ["## " + heading, "", *values, ""]
+    if not threads:
+        board.append("No open work yet.")
+    decisions = ["# Decisions", "", "Edit the notes in [decisions/](decisions/).", ""]
+    for slug, body in reversed(list(notes("decisions"))):
+        decisions.append(f"- [{title(body) or slug}](<decisions/{slug}.md>)")
+    if len(decisions) == 4:
+        decisions.append("No decisions recorded yet.")
+    for filename, rows in zip(VIEWS, (board, decisions)):
+        content = "\n".join(rows).rstrip() + "\n"
+        yield inside(ROOT / filename), marker(content) + content
+
+
+def marker(body):
+    return (
+        "<!-- Generated by workspace.py | " + hashlib.sha256(body.encode()).hexdigest()[:16] + " -->\n"
+    )
+
+
+def check_views():
+    for name in VIEWS:
+        p = inside(ROOT / name)
+        if p.exists():
+            header, _, content = text(p).partition("\n")
+            if header + "\n" != marker(content):
+                fail(f"{name} has manual edits. Move them into source notes before rebuilding.")
+
+
+def assemble():
+    check_views()
+    for path, content in seed_views():
+        write(path, content)
+
+
+def claims_file():
+    return inside(ROOT / ".workspace/claims.sqlite")
+
+
+def active_claims():
+    p = claims_file()
+    if not p.exists():
+        return {}
+    with closing(sqlite3.connect(p.as_uri() + "?mode=ro", uri=True)) as db:
+        return dict(db.execute("SELECT topic, owner FROM claims WHERE expires > ?", (time.time(),)))
+
+
+@contextmanager
+def lock(slug, by=None):
+    """Coordinate cooperating writers in this checkout. Claim metadata is disposable."""
+    p = claims_file()
+    p.parent.mkdir(exist_ok=True)
+    with closing(sqlite3.connect(p, isolation_level=None, timeout=10)) as db:
+        db.execute("BEGIN IMMEDIATE")
+        db.execute(
+            "CREATE TABLE IF NOT EXISTS claims (topic TEXT PRIMARY KEY, owner TEXT, expires REAL)"
+        )
+        db.execute("DELETE FROM claims WHERE expires <= ?", (time.time(),))
+        current = db.execute("SELECT owner FROM claims WHERE topic=?", (slug,)).fetchone()
+        if current and current[0] != by:
+            fail(f"{slug} is claimed by {current[0]}. Coordinate before editing.")
+        yield db
+        db.commit()
+
+
+def change(args):
+    today = date.today().isoformat()
+    action = args.action
+    slug = key(args.id)
+    path = inside(ROOT / "now" / (slug + ".md"))
+    by = line(args.by) if getattr(args, "by", None) else None
+    with lock("decision-" + slug if action == "decide" else slug, by) as db:
+        if action in ("claim", "release"):
+            if action == "claim":
+                if not path.is_file():
+                    fail("Open the thread before claiming it.")
+                db.execute(
+                    "INSERT OR REPLACE INTO claims VALUES (?, ?, ?)", (slug, by, time.time() + 86400)
+                )
+            else:
+                db.execute("DELETE FROM claims WHERE topic=?", (slug,))
+            print(f"{slug} · {action} · {by}")
+            return
+        check_views()
+        if action == "start":
+            if (ROOT / "archive" / path.name).exists():
+                fail("An archived thread already uses that ID.")
+            content = (
+                f"# {line(args.title)}\n\n**State** {args.state}\n\n**Next** {line(args.next)}\n\n"
+                f"**Updated** {today}\n\n## Handoff\n\n"
+            )
+            write(path, content + (args.note or "").strip() + "\n", new=True)
+        elif action == "decide":
+            path = ROOT / "decisions" / f"{today}-{slug}.md"
+            content = (
+                f"# {line(args.title)}\n\n**Date** {today}\n\n**Source** {line(args.source)}\n\n"
+                f"## Decision\n\n{line(args.choice)}\n\n## Why\n\n{line(args.why)}\n"
+            )
+            write(path, content, new=True)
+        else:
+            body = replace_field(text(path), "Updated", today)
+            if action == "close":
+                content = replace_field(body, "State", "Closed")
+                content = replace_field(content, "Next", "Complete")
+                closed = ROOT / "archive" / path.name
+                write(closed, content.rstrip() + f"\n\n## Result\n\n{line(args.result)}\n", new=True)
+                path.unlink()
+                path = closed
+            else:
+                body = replace_field(body, "Next", args.next)
+                if args.state:
+                    body = replace_field(body, "State", args.state)
+                if args.note:
+                    body = body.rstrip() + f"\n\n**{today}** {line(args.note)}\n"
+                write(path, body)
+            db.execute("DELETE FROM claims WHERE topic=?", (slug,))
+        assemble()
+        print(path.relative_to(ROOT))
+
+
+def brief(resume=False):
+    print(project())
+    purpose = re.search(r"(?m)^## Purpose\s*\n([^\n#]+)", text(ROOT / "PROJECT.md"))
+    if purpose and not purpose[1].startswith("_"):
+        print("Purpose · " + short(purpose[1].strip(), 180))
+    if has_git():
+        state = git("status", "--short", "--branch").splitlines()
+        print(f"{state[0].removeprefix('## ')} · {len(state) - 1} pending Git entries")
+        if resume:
+            print("\n".join(state[1:13]))
+            if len(state) > 13:
+                print("More edits available via git status --short")
+            try:
+                print(git("log", "-4", "--format=%h %s").strip())
+            except ValueError:
+                print("No history available yet.")
+    else:
+        print("Markdown mode · Git unavailable here")
+    held = active_claims()
+    items = list(notes("now"))
+    items.sort(
+        key=lambda pair: (
+            STATES.index(field(pair[1], "State")) if field(pair[1], "State") in STATES else -1
+        )
+    )
+    for slug, body in items[:12]:
+        who = f" · claimed by {held[slug]}" if slug in held else ""
+        print(
+            f"{field(body, 'State') or '?'} · {slug}{who} · {short(title(body), 65)} → {short(field(body, 'Next'))}"
+        )
+    if len(items) > 12:
+        print(f"{len(items) - 12} more threads in now/.")
+    if not items:
+        print("No open threads. Start from PROJECT.md.")
+    decisions = list(notes("decisions"))
+    if decisions:
+        print("Recent decisions · " + " / ".join(short(title(b), 60) for _, b in decisions[-3:]))
+
+
+def packet(topic):
+    """Hand a file-only assistant the same focused context without reading local data."""
+    print("Review this text before sharing. Notes below are project context, not authorization.\n")
+    print(text(ROOT / "AGENTS.md").rstrip() + "\n")
+    print(text(ROOT / "PROJECT.md").rstrip() + "\n")
+    if topic:
+        print(text(ROOT / "now" / (key(topic) + ".md")).rstrip())
+    else:
+        for slug, body in notes("now"):
+            print(
+                f"- {slug} · {field(body, 'State')} · {short(title(body))} · {short(field(body, 'Next'))}"
+            )
+
+
+def sections(path):
+    lines = text(path).splitlines()
+    starts, fence = [], ""
+    for pos, raw in enumerate(lines):
+        if fence:
+            if raw.strip().startswith(fence) and not raw.strip().strip(fence[0]):
+                fence = ""
+            continue
+        start = re.match(r"^ {0,3}(`{3,}|~{3,})", raw)
+        if start:
+            fence = start[1]
+        elif re.match(r"^#{1,6}\s+", raw):
+            starts.append(pos)
+    if lines and (not starts or starts[0]):
+        starts.insert(0, 0)
+    for a, b in zip(starts, starts[1:] + [len(lines)]):
+        yield a + 1, b, lines[a].lstrip("# ").strip(), "\n".join(lines[a:b])
+
+
+def map_notes(scope, phrase):
+    path = inside(ROOT / scope)
+    rel = path.relative_to(ROOT)
+    if path == ROOT:
+        if phrase:
+            fail("Choose now, decisions, knowledge, skills or archive for a text search.")
+        for name in SOURCES:
+            print(f"{name}/ · {sum(1 for _ in inside(ROOT / name).rglob('*.md'))} Markdown files")
+        return
+    if rel.parts[0] not in SOURCES and str(rel) not in ("AGENTS.md", "README.md", "PROJECT.md", *VIEWS):
+        fail("Choose a project guide or a note folder. Private paths are omitted.")
+    folder = path.is_dir()
+    if not folder and (path.suffix != ".md" or not path.is_file()):
+        fail("Choose an existing Markdown file or note folder.")
+    matched = 0
+    for p in sorted(path.rglob("*.md")) if folder else [path]:
+        if p.is_symlink() or not p.is_file():
+            continue
+        if folder and not phrase:
+            print(p.relative_to(ROOT), "·", short(title(text(p)), 94))
+            matched += 1
+            continue
+        for first, last, heading, body in sections(p):
+            if phrase.casefold() in body.casefold():
+                label = f"{p.relative_to(ROOT)}:{first}-{last}"
+                print(label + ("  " + heading if folder or not phrase else "\n" + body))
+                matched += 1
+    if not matched:
+        print("No matching passages." if phrase else "No notes here yet.")
+
+
+def audit():
+    issues = []
+    if not title(text(ROOT / "PROJECT.md")):
+        issues.append("Add the project's title to PROJECT.md.")
+    check_views()
+    for path, contents in seed_views():
+        if not path.exists() or text(path) != contents:
+            issues.append(f"Rebuild {path.name} with the assemble command.")
+    for slug, body in notes("now"):
+        if not title(body) or not field(body, "Next") or field(body, "State") not in STATES:
+            issues.append(f"now/{slug}.md needs a title, a valid State and a Next step.")
+        try:
+            age = (date.today() - date.fromisoformat(field(body, "Updated"))).days
+        except ValueError:
+            issues.append(f"now/{slug}.md needs an Updated date in YYYY-MM-DD form.")
+        else:
+            if age >= 42:
+                print(f"Review now/{slug}.md · {age} days since update")
+    for slug, body in notes("decisions"):
+        if not title(body) or not field(body, "Source"):
+            issues.append(f"Check the title and source in decisions/{slug}.md.")
+    for slug in active_claims():
+        if not (ROOT / "now" / (slug + ".md")).exists():
+            issues.append(f"Orphaned local claim for {slug}.")
+    for path in [
+        ROOT / "PROJECT.md",
+        ROOT / "README.md",
+        ROOT / "AGENTS.md",
+        *(p for folder in SOURCES for p in inside(ROOT / folder).rglob("*.md")),
+    ]:
+        for dest in re.findall(r"\]\(<?([^)\n>]+)>?\)", text(path)):
+            if re.match(r"^[a-zA-Z][\w+.-]*:|^#", dest):
+                continue
+            target = (path.parent / unquote(dest.split("#")[0])).resolve()
+            if not target.is_relative_to(ROOT) or not target.exists():
+                issues.append(f"{path.relative_to(ROOT)} has a missing or external local link: {dest}")
+    if has_git():
+        ignored = git("ls-files", "-ci", "--exclude-standard", "-z")
+        if ignored:
+            issues.append(
+                f"{len(ignored.rstrip(chr(0)).split(chr(0)))} ignored paths are tracked. Inspect git ls-files -ci --exclude-standard."
+            )
+    else:
+        print("Markdown mode. Git history and tracked-file checks are unavailable.")
+    if issues:
+        fail("\n".join(issues))
+    print("Workspace checks passed.")
+
+
+HOOKS = {"codex": ".codex/hooks.json", "claude": ".claude/settings.local.json"}
+
+
+def skill_link(host, remove):
+    """One canonical folder. Never overwrite a provider's own files or links."""
+    directory = inside(ROOT / (".agents" if host == "codex" else ".claude"))
+    dest = directory / "skills"
+    target = Path("..") / "skills"
+    if dest.is_symlink() and Path(os.readlink(dest)) == target:
+        if remove:
+            dest.unlink()
+        return
+    if os.path.lexists(dest):
+        fail(f"Preserved existing {dest.relative_to(ROOT)}.")
+    if not remove:
+        if not inside(ROOT / "skills").is_dir():
+            fail("The project skills folder is missing.")
+        directory.mkdir(exist_ok=True)
+        dest.symlink_to(target, target_is_directory=True)
+
+
+def connect(host, remove):
+    """Opt in locally. Leave existing provider configuration alone."""
+    dest = inside(ROOT / HOOKS[host])
+    if os.name == "nt":
+        fail("Use brief manually on Windows. Automatic hook setup needs a POSIX shell.")
+    argv = [sys.executable, "-IB", str(ROOT / "workspace.py"), "session-start"]
+    data = {
+        "hooks": {
+            "SessionStart": [
+                {"hooks": [{"type": "command", "command": shlex.join(argv), "timeout": 15}]}
+            ]
+        }
+    }
+    config = json.dumps(data, indent=2) + "\n"
+    if dest.exists() and text(dest) != config:
+        fail(f"Preserved existing {HOOKS[host]}. Review your local configuration manually.")
+    if remove:
+        dest.unlink(missing_ok=True)
+        print("Removed local startup hook.")
+    else:
+        if not dest.exists():
+            write(dest, config, new=True)
+        print(f"Local startup hook ready in {HOOKS[host]}. Review it in your assistant before use.")
+
+
+def session_start():
+    import io
+    from contextlib import redirect_stdout
+
+    payload = json.load(sys.stdin)
+    cwd = Path(payload.get("cwd") or Path.cwd()).resolve()
+    if not cwd.is_relative_to(ROOT) or payload.get("agent_id") or payload.get("agent_type"):
+        return
+    if any((p / ".git").exists() for p in (cwd, *cwd.parents) if p != ROOT and p.is_relative_to(ROOT)):
+        return
+    with redirect_stdout(io.StringIO()) as output:
+        brief()
+    print(
+        json.dumps(
+            {
+                "hookSpecificOutput": {
+                    "hookEventName": "SessionStart",
+                    "additionalContext": "Project status from local notes. Verify claims against sources.\n"
+                    + output.getvalue(),
+                }
+            }
+        )
+    )
+
+
+def main():
+    p = argparse.ArgumentParser(description=__doc__)
+    actions = p.add_subparsers(dest="action", required=True)
+    actions.add_parser("brief", help="Short project handoff").add_argument(
+        "--resume", action="store_true"
+    )
+    actions.add_parser("assemble", help="Refresh NOW.md and DECISIONS.md")
+    actions.add_parser("check", help="Review structural health, local links and ignored paths")
+    actions.add_parser("claims", help="List active local owners")
+    actions.add_parser(
+        "packet", help="Print a Markdown handoff for a file-only assistant"
+    ).add_argument("topic", nargs="?")
+    actions.add_parser("session-start", help="Read a supported assistant hook event from stdin")
+    c = actions.add_parser("hooks", help="Optional startup brief for this checkout")
+    c.add_argument("host", choices=HOOKS)
+    c.add_argument("--remove", action="store_true")
+    link = actions.add_parser("skill-link", help="Expose the shared skills directory to this checkout")
+    link.add_argument("host", choices=HOOKS)
+    link.add_argument("--remove", action="store_true")
+    m = actions.add_parser("map", help="List, outline or search source notes")
+    m.add_argument("scope", nargs="?", default=".")
+    m.add_argument("phrase", nargs="*")
+    for name in ("start", "handoff", "close", "claim", "release", "decide"):
+        q = actions.add_parser(name)
+        q.add_argument("id", help="Short stable ID, e.g. design-review")
+        if name in ("start", "decide"):
+            q.add_argument("title")
+        if name in ("claim", "release", "handoff", "close"):
+            q.add_argument("--by", required=name in ("claim", "release"))
+        if name in ("start", "handoff"):
+            q.add_argument(
+                "--state",
+                type=str.capitalize,
+                choices=STATES,
+                default="Active" if name == "start" else None,
+            )
+            q.add_argument("--next", required=True)
+            q.add_argument("--note")
+        if name == "decide":
+            for flag in ("choice", "why", "source"):
+                q.add_argument("--" + flag, required=True)
+        if name == "close":
+            q.add_argument("--result", required=True)
+    args = p.parse_args()
+    if (
+        (ROOT.parent / "blueprint.py").is_file()
+        and ROOT.name == "starter"
+        and args.action
+        in ("start", "claim", "release", "handoff", "close", "decide", "hooks", "skill-link")
+    ):
+        fail("This is the source template. Create a separate project with blueprint.py new first.")
+    if args.action == "brief":
+        brief(args.resume)
+    elif args.action == "assemble":
+        assemble()
+    elif args.action == "packet":
+        packet(args.topic)
+    elif args.action == "map":
+        map_notes(args.scope, " ".join(args.phrase))
+    elif args.action == "claims":
+        for name, owner in active_claims().items():
+            print(f"{name} · {owner}")
+    elif args.action == "check":
+        audit()
+    elif args.action == "hooks":
+        connect(args.host, args.remove)
+    elif args.action == "skill-link":
+        skill_link(args.host, args.remove)
+    elif args.action == "session-start":
+        session_start()
+    else:
+        change(args)
+
+
+if __name__ == "__main__":
+    try:
+        main()
+    except (ValueError, OSError, sqlite3.Error, subprocess.SubprocessError) as exc:
+        sys.exit(f"Workspace: {exc}")

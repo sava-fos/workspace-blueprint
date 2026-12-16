@@ -1,0 +1,4 @@
+interface:
+  display_name: "Workspace review"
+  short_description: "Check open work, decisions and stale notes"
+  default_prompt: "Use $distill to review this workspace and flag stale claims, lost exceptions and missing sources."

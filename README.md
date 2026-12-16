@@ -1,0 +1,132 @@
+# Workspace Blueprint
+
+A blank Git workspace for people who work with AI assistants. Pick up yesterday’s work in a new
+chat, see why a decision was made, and hand a task to someone using another tool.
+
+## Start in three steps
+
+1. In GitHub, choose **Use this template → Create a new repository**. Pick a name and choose
+   **Private** for work you intend to keep private.
+2. Clone your new repository and open its folder in your preferred editor or assistant.
+3. Describe the project and paste the first message below. You can start with Markdown alone.
+   The optional tools use Python 3.9+ and its standard library.
+
+Start with [PROJECT.md](PROJECT.md). It holds the goal, priorities, sources and boundaries.
+Anyone joining later can read the same notes, regardless of which assistant wrote them.
+
+## Give your assistant this first message
+
+> Read AGENTS.md and PROJECT.md. Show me the active work and anything that needs a decision.
+> If this is a new project, use my description to draft the project brief and open the first
+> useful thread. Ask only what you need to get started. Keep everything in this folder.
+> Before finishing, leave a handoff and show me what changed in Git.
+
+If your assistant can't open a repository, give it those two files and only the relevant notes.
+Copy its proposed changes back after review. The project still works as plain Markdown.
+
+## Where to look
+
+| Question | Location |
+|---|---|
+| What are we trying to do? | [Project brief](PROJECT.md) |
+| What should I pick up next? | [Open threads](now/) |
+| Why did we choose this? | [Decisions](decisions/) |
+| What facts have we checked? | [Knowledge](knowledge/) |
+| How do we repeat a task? | [Skills](skills/) |
+| What is ready to share with collaborators? | [Reviewed work](work/) |
+| What did we finish? | [Closed threads](archive/) and Git |
+| Where do raw files and private inputs go? | Create `local/` on this machine. Git ignores it. |
+
+## Working in Git
+
+After reviewing the helper, run `python3 workspace.py assemble` to generate `NOW.md` and `DECISIONS.md`.
+On Windows use `py -3` wherever this guide says `python3`. The helpers require Python 3.9 or
+later, with no third-party packages. You can edit any source note directly.
+
+Start with `git status --short --branch`. Use a branch for a risky change. Stage specific files,
+read `git diff --cached` and commit the reason. Git stores committed notes and deliverables.
+A collaborator needs your latest commit to see them. Use a separate authorized remote for this
+project if you need sync. Check `git remote -v` before pushing.
+
+A Git clone is a copy of the project's history. Share a clean starter with someone starting
+their own project. Review history as well as current files before sharing a working project.
+Git ignores are a convenience. They cannot stop an assistant from reading a file, revoke access,
+remove an earlier commit or replace an encrypted backup. Use separate permissions, accounts
+or machines for sensitive work.
+
+## Example of one task
+
+The commands below are examples. They create files only if you run them.
+
+```sh
+python3 workspace.py start pilot "Choose the pilot" --next "Compare two pilot locations"
+python3 workspace.py claim pilot --by analyst
+python3 workspace.py handoff pilot --by analyst --state waiting --next "Owner to confirm the location" --note "Costs checked against the quotes."
+python3 workspace.py decide location "Pilot location" --choice "Use the north site for the pilot." --why "It has capacity this month." --source "Owner approval in the planning meeting"
+python3 workspace.py close pilot --result "Location confirmed. The next project can start."
+```
+
+An ID is a short lowercase name with digits or hyphens. Each open item has one state
+(`Active`, `Next`, `Waiting` or `Later`), a concrete next step and a handoff. Handoffs and closure
+release the claim. Use `release pilot --by analyst` to give up a claim early. Claims expire after
+24 hours. Repeating a claim as its owner renews it. Claims are advisory, local to one checkout and
+enforced by these helpers. They cannot block a direct file edit. Across clones, coordinate with
+branches, explicit owners in the thread and merge review.
+
+### Writing a thread by hand
+
+Create `now/<id>.md` with a level-one title and the three bold fields below. Replace the date
+with today's date and the question with a concrete next step. Keep its state and next action
+current when the work changes.
+
+```markdown
+# Task title
+
+**State** Active
+
+**Next** What should the next person do?
+
+**Updated** YYYY-MM-DD
+
+## Handoff
+
+What changed, what was verified, and which questions are still open?
+```
+
+When the work closes, move the note to `archive/` with its outcome. For decisions, write
+`decisions/YYYY-MM-DD-<id>.md` with a title, a `**Source**` line, the choice, scope and reason.
+
+## Commands people use most
+
+Run `python3 workspace.py` followed by one of the commands below. On macOS or Linux you
+can also use `bin/brief`, `bin/map`, `bin/claims`, `bin/assemble` and `bin/distill`.
+
+| Command | Result |
+|---|---|
+| `brief` or `brief --resume` | Current work and claims, plus recent Git history and edits on resume |
+| `packet pilot` | Print the instructions, project brief and just the pilot thread for a chat without file access. Review before sharing. |
+| `map` or `map knowledge` | Topic counts or a guide index |
+| `map decisions "pilot"` | Matching note locations and sections |
+| `map PROJECT.md "sources"` | Matching passages in their original wording |
+| `claims` | Active local claims |
+| `assemble` | Refresh derived views without overwriting manual edits |
+| `check` | Find broken links, incomplete notes, stale views and ignored files already tracked |
+
+For a deeper review, ask the assistant to follow the [distill skill](skills/distill/SKILL.md).
+Age alone is a poor reason to remove a file.
+
+## Optional automatic startup
+
+The shared instructions are in [AGENTS.md](AGENTS.md). This repo includes entry files for
+Claude Code, Gemini CLI and GitHub Copilot. For any other assistant, point it to AGENTS.md.
+Actual loading and available permissions depend on the host.
+
+On macOS or Linux, after reviewing the code, you can run `python3 workspace.py hooks codex`
+or `python3 workspace.py hooks claude` to add a local SessionStart brief. The helper refuses
+to replace an existing configuration. Review any trust prompts in the app. Use the same command
+with `--remove` to uninstall a matching hook. Remove it before moving the folder and reinstall
+afterward. Local hooks do not travel through Git. No background jobs are installed.
+
+For native skill discovery on systems with directory symlinks, use `python3 workspace.py skill-link codex`
+or `python3 workspace.py skill-link claude`. These create local links to the same `skills/` folder.
+Add `--remove` to remove a matching link. If linking is unavailable, open the relevant SKILL.md directly.
