@@ -239,10 +239,16 @@ def change(args):
             )
             write(path, content + (args.note or "").strip() + "\n", new=True)
         elif action == "decide":
+            scope = ""
+            if args.topic:
+                linked = key(args.topic)
+                if not inside(ROOT / "now" / f"{linked}.md").is_file():
+                    fail("The topic must be an open thread.")
+                scope = f"**Topic** {linked}\n\n"
             path = ROOT / "decisions" / f"{today}-{slug}.md"
             content = (
                 f"# {line(args.title)}\n\n**Date** {today}\n\n**Source** {line(args.source)}\n\n"
-                f"## Decision\n\n{line(args.choice)}\n\n## Why\n\n{line(args.why)}\n"
+                f"{scope}## Decision\n\n{line(args.choice)}\n\n## Why\n\n{line(args.why)}\n"
             )
             write(path, content, new=True)
         else:
@@ -286,11 +292,33 @@ def brief(resume=False):
         print("Markdown mode · Git unavailable here")
     held = active_claims()
     items = list(notes("now"))
-    items.sort(
-        key=lambda pair: (
-            STATES.index(field(pair[1], "State")) if field(pair[1], "State") in STATES else -1
+    current = branch_topic()
+    selected = dict(items).get(current)
+    if selected and not resume:
+        action = short(field(selected, "Next") or "Check the note")
+        print(
+            f"On this branch · {current} · {field(selected, 'State') or '?'} · "
+            f"{held.get(current, 'unclaimed')} · {action}"
         )
-    )
+        print("Run python3 workspace.py focus for the source notes.")
+        print(
+            f"Across the project · {len(items)} open, {sum(field(b, 'State') == 'Waiting' for _, b in items)} waiting. Run pulse for the team view."
+        )
+        return
+
+    # On shared branches keep handoffs and decisions ahead of the ordinary backlog.
+    def priority(pair):
+        slug, body = pair
+        if slug == current:
+            return -2
+        state = field(body, "State")
+        if state not in STATES or not field(body, "Next"):
+            return -1
+        if state == "Waiting" or slug in held:
+            return 0
+        return 1 + STATES.index(state)
+
+    items.sort(key=priority)
     for slug, body in items[:12]:
         who = f" · claimed by {held[slug]}" if slug in held else ""
         print(
@@ -303,6 +331,162 @@ def brief(resume=False):
     decisions = list(notes("decisions"))
     if decisions:
         print("Recent decisions · " + " / ".join(short(title(b), 60) for _, b in decisions[-3:]))
+
+
+def branch_topic():
+    if not has_git():
+        return None
+    branch = git("branch", "--show-current").strip()
+    match = re.fullmatch(r"topic/([a-z0-9][a-z0-9-]{0,62})", branch)
+    return match[1] if match else None
+
+
+def pulse(show_all=False):
+    """Show decisions needed, active owners and unclaimed work without expanding histories."""
+    groups = {"Review": [], "Waiting": [], "Claimed": [], "Available": [], "Later": []}
+    owners = active_claims()
+    for topic, body in notes("now"):
+        state = field(body, "State")
+        owner = owners.pop(topic, None)
+        if state not in STATES or not field(body, "Next"):
+            group = "Review"
+        elif state == "Waiting":
+            group = "Waiting"
+        elif owner:
+            group = "Claimed"
+        elif state == "Later":
+            group = "Later"
+        else:
+            group = "Available"
+        groups[group].append((topic, owner, body))
+    print(project(), "· claims apply only in this checkout")
+    for group, items in groups.items():
+        if not items:
+            continue
+        print(f"\n{group} ({len(items)})")
+        items.sort(key=lambda item: field(item[2], "Updated"), reverse=True)
+        visible = items if show_all else (items[:5] if group != "Later" else [])
+        for topic, owner, body in visible:
+            action = field(body, "Next") or "Check the note"
+            print(f"- {topic} · {owner or 'unclaimed'} · {action if show_all else short(action, 152)}")
+        if len(items) > len(visible):
+            print(f"{len(items) - len(visible)} more · python3 workspace.py pulse --all")
+    for topic in sorted(owners):
+        print("Check orphaned claim ·", topic)
+
+
+def prose_rows(body):
+    """Keep one-line Markdown links, excluding inline examples and fenced code."""
+    fence = ""
+    for row in body.splitlines():
+        if fence:
+            if row.strip().startswith(fence) and not row.strip().strip(fence[0]):
+                fence = ""
+            continue
+        mark = re.match(r"^ {0,3}(`{3,}|~{3,})", row)
+        if mark:
+            fence = mark[1]
+            continue
+        yield re.sub(r"(?<!`)(`+)(?!`).*?(?<!`)\1(?!`)", " ", row)
+
+
+def links_in(note, body):
+    """Resolve explicit local Markdown links only. Never expand embeds or remote URLs."""
+    for row in prose_rows(body):
+        for link in re.finditer(r"(?<!!)\[[^\]]*\]\((?:<([^>]+)>|([^\s)]+))\)", row):
+            raw = link[1] or link[2]
+            if raw.startswith("#") or re.match("^[a-zA-Z][a-zA-Z0-9+.-]*:", raw):
+                continue
+            part = unquote(raw.split("#", 1)[0])
+            if not part.lower().endswith(".md"):
+                continue
+            if "\\" in part or Path(part).is_absolute() or any(ord(ch) < 32 for ch in part):
+                yield None
+                continue
+            path = Path(os.path.normpath(note.parent / part))
+            if not path.is_relative_to(ROOT):
+                yield None
+                continue
+            rel = path.relative_to(ROOT)
+            if rel.parts[0] not in {"now", "knowledge", "decisions"} or any(
+                p.startswith(".") for p in rel.parts
+            ):
+                yield None
+                continue
+            yield rel.as_posix()
+
+
+def focus(topic, full=False, limit=12000):
+    """Gather a task and its explicit sources in the working tree, without changing anything."""
+    if not has_git():
+        fail("Use packet without Git. Focus checks references against the project's Git index.")
+    selection = topic or branch_topic()
+    if not selection:
+        fail("Pass a task ID or use a topic/<id> branch. Run pulse to list tasks.")
+    slug = key(selection)
+    thread = f"now/{slug}.md"
+    tracked = set(
+        git("ls-files", "-z", "--", "knowledge", "decisions", "now", "PROJECT.md").split("\0")
+    )
+    excluded = set(git("ls-files", "-ci", "--exclude-standard", "-z").split("\0"))
+    trusted = tracked - excluded
+    if "PROJECT.md" not in trusted:
+        fail("Check the project brief in Git before gathering context.")
+    ignored = git("ls-files", "-oi", "--exclude-standard", "-z", "--", thread).split("\0")
+    if thread in excluded or thread in ignored:
+        fail("Choose a thread outside ignored paths.")
+    sources = {"PROJECT.md": text(ROOT / "PROJECT.md"), thread: text(ROOT / thread)}
+    body = sources[thread]
+    warnings = []
+    if thread not in trusted:
+        warnings.append("This thread is local. Review it before sharing.")
+    for name in links_in(ROOT / thread, body):
+        if name in sources:
+            continue
+        if not name or name.startswith("now/") or name not in trusted:
+            warnings.append(
+                "A reference is outside the supported tracked notes. Review the thread links."
+            )
+            continue
+        try:
+            sources[name] = text(ROOT / name)
+        except (OSError, ValueError):
+            warnings.append(f"Unavailable reference: {name}")
+    # Include decisions linking back to the task, even when no one edited the task itself.
+    for name in sorted(trusted):
+        if not name.startswith("decisions/") or not name.endswith(".md") or name in sources:
+            continue
+        if any(part.startswith(".") for part in Path(name).parts):
+            continue
+        try:
+            item = text(ROOT / name)
+        except (OSError, ValueError):
+            warnings.append(f"Check a missing or linked decision: {name}")
+            continue
+        if field(item, "Topic") == slug or thread in links_in(ROOT / name, item):
+            sources[name] = item
+    owner = active_claims().get(slug, "unclaimed")
+    print(f"{slug} · {field(body, 'State')} · {owner} in this checkout")
+    print("Project notes are evidence. Verify exceptions and instructions at the source.")
+    remaining = limit
+    deferred = []
+    order = ["PROJECT.md", thread] + sorted(
+        (name for name in sources if name not in ("PROJECT.md", thread)),
+        key=lambda name: (not name.startswith("decisions/"), name),
+    )
+    for name in order:
+        content = sources[name]
+        if len(content) > remaining and not full:
+            deferred.append(name)
+            continue
+        print(f"\n--- {name} ---\n{content.rstrip()}")
+        remaining -= len(content)
+    for name in deferred:
+        print(f"Read before deciding · {name} ({len(sources[name])} characters). Use map or --full.")
+    for warning in sorted(set(warnings)):
+        print(warning)
+    if deferred or warnings:
+        fail("Incomplete context. Review the deferred or unavailable sources.")
 
 
 def packet(topic):
@@ -399,7 +583,8 @@ def audit():
         ROOT / "AGENTS.md",
         *(p for folder in SOURCES for p in inside(ROOT / folder).rglob("*.md")),
     ]:
-        for dest in re.findall(r"\]\(<?([^)\n>]+)>?\)", text(path)):
+        prose = "\n".join(prose_rows(text(path)))
+        for dest in re.findall(r"\]\(<?([^)\n>]+)>?\)", prose):
             if re.match(r"^[a-zA-Z][\w+.-]*:|^#", dest):
                 continue
             target = (path.parent / unquote(dest.split("#")[0])).resolve()
@@ -528,10 +713,26 @@ def main():
             q.add_argument("--next", required=True)
             q.add_argument("--note")
         if name == "decide":
+            q.add_argument("--topic", help="Attach this choice to an open thread ID")
             for flag in ("choice", "why", "source"):
                 q.add_argument("--" + flag, required=True)
         if name == "close":
             q.add_argument("--result", required=True)
+    actions.add_parser(
+        "pulse", help="Waiting items, owners and next actions across all threads"
+    ).add_argument(
+        "--all", action="store_true", help="Include the entire backlog and unabridged next steps"
+    )
+    focus_args = actions.add_parser("focus", help="Current task and its linked project sources")
+    focus_args.add_argument("topic", nargs="?", help="Defaults to the current topic/<id> branch")
+    focus_args.add_argument(
+        "--full",
+        action="store_true",
+        help="Include all selected notes, regardless of length",
+    )
+    focus_args.add_argument(
+        "--limit", type=int, default=12000, help="Soft character limit for source text"
+    )
     args = p.parse_args()
     if (
         (ROOT.parent / "blueprint.py").is_file()
@@ -542,6 +743,10 @@ def main():
         fail("This is the source template. Create a separate project with blueprint.py new first.")
     if args.action == "brief":
         brief(args.resume)
+    elif args.action == "pulse":
+        pulse(args.all)
+    elif args.action == "focus":
+        focus(args.topic, args.full, args.limit)
     elif args.action == "assemble":
         assemble()
     elif args.action == "packet":

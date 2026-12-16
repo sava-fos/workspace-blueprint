@@ -62,7 +62,7 @@ The commands below are examples. They create files only if you run them.
 python3 workspace.py start pilot "Choose the pilot" --next "Compare two pilot locations"
 python3 workspace.py claim pilot --by analyst
 python3 workspace.py handoff pilot --by analyst --state waiting --next "Owner to confirm the location" --note "Costs checked against the quotes."
-python3 workspace.py decide location "Pilot location" --choice "Use the north site for the pilot." --why "It has capacity this month." --source "Owner approval in the planning meeting"
+python3 workspace.py decide location "Pilot location" --topic pilot --choice "Use the north site for the pilot." --why "It has capacity this month." --source "Owner approval in the planning meeting"
 python3 workspace.py close pilot --result "Location confirmed. The next project can start."
 ```
 
@@ -96,6 +96,23 @@ What changed, what was verified, and which questions are still open?
 When the work closes, move the note to `archive/` with its outcome. For decisions, write
 `decisions/YYYY-MM-DD-<id>.md` with a title, a `**Source**` line, the choice, scope and reason.
 
+## Pick up a task
+
+On a branch named `topic/pilot`, the startup brief shows the open pilot task, its local
+owner and the next action. On shared branches, the brief prioritizes work that needs review,
+waiting tasks and active claims. You can always name a task directly.
+
+Run `python3 workspace.py focus pilot` to read its source notes. In the thread, link to a
+tracked Markdown file using a relative link such as `[Plan](../knowledge/plan.md)`. Focus
+includes direct references in knowledge and decisions, plus decisions tagged with
+`--topic pilot` or linking back to the thread. It reads the current files, including edits
+since staging. It skips remote URLs, images and code examples. Check unlinked sources separately.
+
+Focus prints whole files within a default budget of 12,000 source characters. It names
+deferred files and signals an incomplete result. Use `focus pilot --full` for all selected
+text. Review missing or untracked references yourself before relying on the handoff.
+Review all output before sharing it with another person or service.
+
 ## Commands people use most
 
 Run `python3 workspace.py` followed by one of the commands below. On macOS or Linux you
@@ -104,6 +121,8 @@ can also use `bin/brief`, `bin/map`, `bin/claims`, `bin/assemble` and `bin/disti
 | Command | Result |
 |---|---|
 | `brief` or `brief --resume` | Current work and claims, plus recent Git history and edits on resume |
+| `focus pilot` | Read the task and linked sources. Omit the ID on the matching topic branch. |
+| `pulse` or `pulse --all` | See owners, blockers and up to five actions per active group. Use `--all` for the backlog and every action in full. |
 | `packet pilot` | Print the instructions, project brief and just the pilot thread for a chat without file access. Review before sharing. |
 | `map` or `map knowledge` | Topic counts or a guide index |
 | `map decisions "pilot"` | Matching note locations and sections |

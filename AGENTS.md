@@ -9,6 +9,9 @@ the work. Keep open questions visible. Do not invent decisions.
 Run `python3 workspace.py brief` if no fresh brief was supplied. Without a terminal, read
 `PROJECT.md` and the relevant files in `now/`. Check Git status before changing files.
 Use the current request and primary sources to resolve contradictions in older notes.
+On a matching `topic/<id>` branch, `python3 workspace.py focus` gathers the task and its
+linked sources. Elsewhere pass the ID. Resolve missing or deferred sources before deciding.
+Use `python3 workspace.py pulse` for owners and blockers, or `pulse --all` for every next step.
 
 | Need | Start here |
 |---|---|
@@ -30,6 +33,8 @@ Avoid repeating unchanged reads. Keep bulky results local and surface the findin
   edits. A claim coordinates people sharing this checkout. Use branches and merge review across machines.
 - Update the thread when the state changes. Leave the result, verification, open questions and next step
   in the file so another person or assistant can continue without your chat. Close completed threads.
+- Link relevant knowledge from the thread with relative Markdown links. Use `decide` with
+  `--topic <id>` for a decision that belongs to an open task.
 - Record a lasting choice only when it has been made. Preserve the user's actual wording when it matters.
   A proposal or a generated summary carries no new authority. Keep facts in knowledge and methods in skills.
 - When editing by hand, run `python3 workspace.py assemble` to rebuild the optional views.
