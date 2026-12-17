@@ -9,8 +9,12 @@ the work. Keep open questions visible. Do not invent decisions.
 Run `python3 workspace.py brief` if no fresh brief was supplied. Without a terminal, read
 `PROJECT.md` and the relevant files in `now/`. Check Git status before changing files.
 Use the current request and primary sources to resolve contradictions in older notes.
-On a matching `topic/<id>` branch, `python3 workspace.py focus` gathers the task and its
-linked sources. Elsewhere pass the ID. Resolve missing or deferred sources before deciding.
+When returning to a task, run `python3 workspace.py resume <id>` for ownership, related
+changes and open work. Add `--since <commit>` only for a revision you actually reviewed.
+Use `python3 workspace.py focus <id>` for the underlying notes. Both commands can infer
+the ID on a matching `topic/<id>` branch. Resolve missing or deferred sources before deciding.
+Keep changes edited together separate from confirmed dependencies. Check installation,
+test results and service health independently when they matter.
 Use `python3 workspace.py pulse` for owners and blockers, or `pulse --all` for every next step.
 When continuing from a commit you actually reviewed, use `python3 workspace.py changes <commit>`
 to list changed notes. Add exact paths to see both sides of edits. Use `HEAD` for local edits alone.

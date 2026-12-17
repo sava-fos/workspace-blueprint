@@ -113,6 +113,30 @@ deferred files and signals an incomplete result. Use `focus pilot --full` for al
 text. Review missing or untracked references yourself before relying on the handoff.
 Review all output before sharing it with another person or service.
 
+## Resume a task
+
+Run `python3 workspace.py resume pilot` to see the current owner, next action, related
+sources and other open work. On `topic/pilot` you can omit the ID. Keep using `brief --resume`
+for recent commits and open edits. Use `focus pilot` to read the current source notes.
+
+If you know the last commit you actually reviewed, add `--since` and its ID. For instance,
+after setting `BASE` to that commit, run `python3 workspace.py resume pilot --since "$BASE"`.
+The comparison walks local first-parent history. It groups edits by source, including rule
+removals and temporary reversals. Local edits are flagged separately. A decision edited
+alongside a task is a lead to check. It does not establish a dependency or grant permission.
+
+Live and waiting work stays visible. Use `--all` for the backlog, unchanged sources and
+detailed counts, or `--json` for structured output. Unknown history, incomplete checks or a
+stale citation produce a warning and a nonzero exit. Use the remaining information as a
+starting point, then reopen current sources. No last-read position is stored.
+
+For a release review, append `--release SOURCE DEPLOYED COMMIT RECEIPT` and optionally
+exact changed paths. Supply a Git checkout with a local main branch, a separate deployed
+root, the requested commit ID and a trusted JSON installation record with a `commit` field.
+The tool compares directly copied source files with their Git versions at the same paths.
+It lists uncovered files from the commit's first-parent diff. It does not run the inspected
+code. Check transformed outputs, service health and test results separately.
+
 ## Share one passage
 
 The outline recognizes Markdown headings, bold list items and bold labels at the start of
@@ -169,6 +193,7 @@ can also use `bin/brief`, `bin/map`, `bin/claims`, `bin/assemble` and `bin/disti
 | Command | Result |
 |---|---|
 | `brief` or `brief --resume` | Current work and claims, plus recent Git history and edits on resume |
+| `resume pilot` | Task, dependencies and team status. Add `--since` with a reviewed commit ID for changes. |
 | `changes <commit> [note.md ...]` | List changed notes or show specific changes since a reviewed commit |
 | `focus pilot` | Read the task and linked sources. Omit the ID on the matching topic branch. |
 | `pulse` or `pulse --all` | See owners, blockers and up to five actions per active group. Use `--all` for the backlog and every action in full. |

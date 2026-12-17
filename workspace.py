@@ -303,7 +303,7 @@ def brief(resume=False):
             f"On this branch · {current} · {field(selected, 'State') or '?'} · "
             f"{held.get(current, 'unclaimed')} · {action}"
         )
-        print("Run python3 workspace.py focus for the source notes.")
+        print("Run python3 workspace.py resume for related work or focus for the source notes.")
         print(
             f"Across the project · {len(items)} open, {sum(field(b, 'State') == 'Waiting' for _, b in items)} waiting. Run pulse for the team view."
         )
@@ -344,10 +344,10 @@ def branch_topic():
     return match[1] if match else None
 
 
-def pulse(show_all=False):
+def team_groups(claims):
     """Show decisions needed, active owners and unclaimed work without expanding histories."""
     groups = {"Review": [], "Waiting": [], "Claimed": [], "Available": [], "Later": []}
-    owners = active_claims()
+    owners = dict(claims)
     for topic, body in notes("now"):
         state = field(body, "State")
         owner = owners.pop(topic, None)
@@ -362,6 +362,11 @@ def pulse(show_all=False):
         else:
             group = "Available"
         groups[group].append((topic, owner, body))
+    return groups, owners
+
+
+def pulse(show_all=False):
+    groups, owners = team_groups(active_claims())
     print(project(), "· claims apply only in this checkout")
     for group, items in groups.items():
         if not items:
@@ -976,6 +981,15 @@ def session_start():
 def main():
     p = argparse.ArgumentParser(description=__doc__)
     actions = p.add_subparsers(dest="action", required=True)
+    resume = actions.add_parser(
+        "resume", help="Selected task, related changes, owners and optional release evidence"
+    )
+    if sys.argv[1:2] == ["resume"]:
+        import runpy
+
+        module = inside(ROOT / "bin/resume_view.py")
+        view = runpy.run_path(str(module))
+        view["options"](resume)
     cite = actions.add_parser("cite", help="Cite the passage containing a line in a clean tracked note")
     cite.add_argument("note")
     cite.add_argument("line", type=int)
@@ -1054,6 +1068,39 @@ def main():
         fail("This is the source template. Create a separate project with blueprint.py new first.")
     if args.action == "brief":
         brief(args.resume)
+    elif args.action == "resume":
+        args.topic = args.topic or branch_topic()
+        warnings = []
+        try:
+            claims = active_claims()
+        except (OSError, ValueError, sqlite3.Error):
+            claims = {}
+            warnings.append("Ownership unavailable. Check claims before working.")
+        groups, orphans = team_groups(claims)
+        if orphans:
+            warnings.append("Review orphaned claims with the claims command.")
+        entries = {}
+        for group, items in groups.items():
+            for topic, owner, body in items:
+                entries[topic] = dict(
+                    path=f"now/{topic}.md",
+                    body=body,
+                    group=group,
+                    owner=owner or ("unknown" if warnings else "unclaimed"),
+                    active=bool(owner),
+                    quiet=group == "Later" and not warnings,
+                    next_action=field(body, "Next"),
+                )
+        if view["run"](
+            ROOT,
+            args,
+            entries,
+            passage_ranges,
+            "python3 workspace.py changes",
+            "python3 workspace.py focus",
+            warnings,
+        ):
+            raise SystemExit(1)
     elif args.action == "cite":
         passage_reference(ROOT, args.note, args.line, args.read)
     elif args.action == "locate":
