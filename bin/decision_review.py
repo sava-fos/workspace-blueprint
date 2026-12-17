@@ -392,7 +392,23 @@ def compare(a, b):
 
 
 def main(repo, argv, *, system_only=False):
-    parser = argparse.ArgumentParser(description=__doc__)
+    example = """Supply a JSON pair on stdin with known, explicit scope.
+[{"topic":"capacity","group":"all","value":"max:15:items"},
+ {"topic":"capacity","group":"pilot","value":"min:16:items"}]
+
+For capacity, spacing or time, use min, max, eq or range with inclusive bounds.
+Units are items for capacity and sec, min or hour for durations. Time needs a shared clock.
+For release, approve, draft or publication, use allow or deny.
+Use group all or slash-separated paths with disjoint siblings. Optional channel, phase
+and condition default to all. Effective days include start and exclude until.
+Only active rules participate. Mark draft or retired rules with status. An exception or
+supersedes field must point to the other rule's ref. A compatible pair grants no authority.
+Check the original sources. No extra fields on your notes are needed."""
+    parser = argparse.ArgumentParser(
+        description=__doc__,
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+        epilog=example if "--compare-rules" in argv else None,
+    )
     parser.add_argument(
         "--decisions", action="store_true", help="Every review location and source revision"
     )

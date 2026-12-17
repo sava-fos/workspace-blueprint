@@ -928,8 +928,43 @@ def skill_link(host, remove):
         dest.symlink_to(target, target_is_directory=True)
 
 
+def credit_hook(remove):
+    """Opt a normal clone in without replacing any other Git hook."""
+    if not has_git() or not inside(ROOT / ".git").is_dir():
+        fail("Run this in the main Git checkout.")
+    config = subprocess.run(
+        ["git", "config", "--get", "core.hooksPath"],
+        cwd=ROOT,
+        env={k: v for k, v in os.environ.items() if not k.startswith("GIT_")},
+        capture_output=True,
+        timeout=10,
+    )
+    if config.returncode != 1:
+        fail("Preserved configured Git hooks. Check core.hooksPath before setting up attribution.")
+    source = inside(ROOT / "bin/prepare-commit-msg")
+    hook = inside(ROOT / ".git/hooks/prepare-commit-msg")
+    if hook.exists() and (not hook.is_file() or hook.read_bytes() != source.read_bytes()):
+        fail("Preserved your existing prepare-commit-msg hook.")
+    if remove:
+        hook.unlink(missing_ok=True)
+        print("Local model attribution removed.")
+        return
+    if git("status", "--porcelain", "--", "bin/prepare-commit-msg").strip() or text(source) != git(
+        "cat-file", "blob", "HEAD:bin/prepare-commit-msg"
+    ):
+        fail("Review the local changes to bin/prepare-commit-msg before installation.")
+    if not hook.exists():
+        hook.parent.mkdir(exist_ok=True)
+        with hook.open("xb") as target:
+            target.write(source.read_bytes())
+    hook.chmod(0o755)
+    print("Local Git model attribution enabled.")
+
+
 def connect(host, remove):
     """Opt in locally. Leave existing provider configuration alone."""
+    if host == "git":
+        return credit_hook(remove)
     dest = inside(ROOT / HOOKS[host])
     if os.name == "nt":
         fail("Use brief manually on Windows. Automatic hook setup needs a POSIX shell.")
@@ -981,6 +1016,11 @@ def session_start():
 def main():
     p = argparse.ArgumentParser(description=__doc__)
     actions = p.add_subparsers(dest="action", required=True)
+    if sys.argv[1:3] == ["map", "--who"]:
+        import runpy
+
+        report = runpy.run_path(str(inside(ROOT / "bin/authorship.py")))
+        raise SystemExit(report["main"](ROOT, sys.argv[3:]))
     actions.add_parser("distill", help="Workspace health and advisory decision review")
     if sys.argv[1:2] == ["distill"]:
         import runpy
@@ -1033,8 +1073,8 @@ def main():
         "packet", help="Print a Markdown handoff for a file-only assistant"
     ).add_argument("topic", nargs="?")
     actions.add_parser("session-start", help="Read a supported assistant hook event from stdin")
-    c = actions.add_parser("hooks", help="Optional startup brief for this checkout")
-    c.add_argument("host", choices=HOOKS)
+    c = actions.add_parser("hooks", help="Optional local startup brief or Git model credits")
+    c.add_argument("host", choices=(*HOOKS, "git"))
     c.add_argument("--remove", action="store_true")
     link = actions.add_parser("skill-link", help="Expose the shared skills directory to this checkout")
     link.add_argument("host", choices=HOOKS)

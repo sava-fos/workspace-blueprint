@@ -221,7 +221,7 @@ def prose(body):
 
 
 @lru_cache(maxsize=2048)
-def links(name, body):
+def links(name, body, *, fragments=False):
     """Read one-hop relative references, including workspace-root paths in code spans."""
     result = set()
     for line in prose(body):
@@ -240,7 +240,8 @@ def links(name, body):
         for m in re.finditer(
             r"(?<!!)\[[^\]]*\]\((?:<([^>]+)>|([^\s)]+))\)|`([^`]+?\.md(?:#[^`]*)?)`", line
         ):
-            value = unquote(next(g for g in m.groups() if g).partition("#")[0])
+            value, _, anchor = next(g for g in m.groups() if g).partition("#")
+            value = unquote(value)
             # A filename in prose is often shorthand. Only a Markdown link implies
             # a sibling file without a directory prefix.
             if m[3] and "/" not in value:
@@ -255,7 +256,9 @@ def links(name, body):
                 continue
             target = posixpath.normpath(target)
             if eligible(target):
-                result.add(target)
+                result.add(
+                    target + "#" + anchor if fragments and anchor and anchor.isprintable() else target
+                )
     return frozenset(result)
 
 
@@ -282,14 +285,15 @@ def rule_parts(name, body, topic, ranges):
     visible = "\n".join(prose(body))
     if re.search(r"^\*\*Topic\*\*[ \t]+" + re.escape(topic) + r"[ \t]*$", visible, re.M):
         return (body,)
-    picked = []
-    for _, _, _, block in ranges(body, fine=False):
-        clean = "\n".join(re.sub(r"(`+).*?\1", "", line) for line in prose(block))
-        if re.search(r"\[thread:\s*" + re.escape(topic) + r"\]", clean) or any(
-            n.startswith("now/") and slug(n) == topic for n in links(name, block)
-        ):
-            picked.append(block)
-    return tuple(picked)
+    return tuple(block for _, _, _, block in ranges(body, fine=False) if refers_to(name, block, topic))
+
+
+def refers_to(name, block, topic):
+    """Match a task reference outside code examples in the entire parent decision."""
+    clean = "\n".join(re.sub(r"(`+).*?\1", "", line) for line in prose(block))
+    return bool(re.search(r"\[thread:\s*" + re.escape(topic) + r"\]", clean)) or any(
+        n.startswith("now/") and slug(n) == topic for n in links(name, block)
+    )
 
 
 def dependencies(notes, path, topic, rules):
@@ -682,7 +686,7 @@ def render(card, expand=False):
             f"{quantity(card['dirty_count'] - len(card['local']), 'other changed note')}. Check git status."
         )
     if not card["base"]:
-        out.append("Fresh read · open the current thread and rules. No prior review assumed.")
+        out.append("Fresh read · check the current thread, rules and live status.")
     else:
         a = card["activity"]
         out.append(
@@ -773,7 +777,8 @@ def render(card, expand=False):
                 + " ".join(shlex.quote(n) for n in sorted(restored))
             )
     if len(card["team"]) > 1 or card["total"] > 1:
-        out.append("Team · ● active")
+        if any(row["active"] for _, row in rest):
+            out.append("● active chat")
         groups = defaultdict(list)
         for key, row in rest:
             groups[row["group"]].append(("● " if row["active"] else "") + key)
@@ -782,5 +787,6 @@ def render(card, expand=False):
         deferred = card["total"] - len(card["team"])
         if deferred:
             out.append(f"{deferred} quieter threads · --all")
-    out.append("Committed notes only. Check current rules and live status before acting.")
+    if card["base"]:
+        out.append("History covers committed notes. Check current rules and live status.")
     return "\n".join(out)

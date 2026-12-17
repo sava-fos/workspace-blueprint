@@ -1,0 +1,232 @@
+#!/usr/bin/env python3
+"""Credit an active agent from exact session metadata. Never infer a model from defaults."""
+
+from __future__ import annotations
+
+import json
+import os
+import re
+import sqlite3
+import sys
+import time
+from pathlib import Path
+
+ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,127}")
+EFFORT = {"minimal", "low", "medium", "high", "xhigh", "max", "none"}
+MODEL = re.compile(r"[a-zA-Z0-9][a-zA-Z0-9._-]{0,79}")
+MISSING = {
+    "unknown",
+    "model-unknown",
+    "none",
+    "null",
+    "default",
+    "auto",
+    "unset",
+    "unavailable",
+    "synthetic",
+}
+RETRY = (0, 0.08, 0.22, 0.5)
+ERROR = "Cannot verify the active agent model. No commit was made. Edits remain staged. Retry from the active agent session."
+
+
+def pretty(model: str) -> str:
+    if (
+        not isinstance(model, str)
+        or not MODEL.fullmatch(model)
+        or model.casefold().removeprefix("claude-") in MISSING
+    ):
+        return ""
+    m = re.fullmatch(r"claude-([a-z]+)-(\d+)-(\d+)(?:-\d{8})?", model)
+    if m:
+        return f"{m[1].capitalize()} {m[2]}.{m[3]}"
+    parts = model.split("-")
+    if len(parts) >= 2 and parts[0].lower() == "gpt":
+        return " ".join([f"GPT-{parts[1]}"] + [p.capitalize() for p in parts[2:]])
+    return model
+
+
+def codex_running() -> bool:
+    return bool(os.environ.get("CODEX_THREAD_ID") or os.environ.get("CODEX_SESSION_ID"))
+
+
+def regular(folder, path):
+    return path.is_file() and not path.is_symlink() and path.resolve().is_relative_to(folder.resolve())
+
+
+def unique(folder, pattern):
+    paths = list(folder.glob(pattern))
+    if len(paths) == 1 and regular(folder, paths[0]):
+        return paths[0]
+    return None
+
+
+def codex_log(home, sid):
+    """The thread index can locate nonstandard or duplicated rollouts. Its model is not turn evidence."""
+    directory = home / "sessions"
+    log = unique(directory, f"**/rollout-*-{sid}.jsonl")
+    if log:
+        return log
+    # Local, read-only fallback. Only accept one active path from the matching session.
+    databases = [p for p in home.glob("state_*.sqlite") if regular(home, p)]
+    if len(databases) != 1:
+        return None
+    db = sqlite3.connect(databases[0].resolve().as_uri() + "?mode=ro", uri=True, timeout=0.1)
+    try:
+        rows = db.execute(
+            "SELECT rollout_path FROM threads WHERE id=? AND archived=0", (sid,)
+        ).fetchall()
+    finally:
+        db.close()
+    if len(rows) == 1 and rows[0][0]:
+        path = Path(rows[0][0])
+        if path.is_absolute() and path.suffix == ".jsonl" and regular(directory, path):
+            return path
+    return None
+
+
+def codex_metadata(stream, sid):
+    meta = json.loads(stream.readline())
+    if meta.get("type") != "session_meta" or meta["payload"].get("id") != sid:
+        return "", ""
+    model, effort, turn = "", "", None
+    closed = False
+    for line in stream:
+        # Read event envelopes only. Ignore any model-like text in messages and tool output.
+        if (
+            b'"turn_context"' not in line[:256]
+            and b'"event_msg"' not in line[:256]
+            and b'"session_meta"' not in line[:256]
+        ):
+            continue
+        record = json.loads(line)
+        payload = record.get("payload") or {}
+        if record.get("type") == "session_meta" and payload.get("id") != sid:
+            return "", ""
+        if record.get("type") == "event_msg":
+            kind = payload.get("type")
+            if kind == "task_started":
+                model, effort, turn, closed = "", "", payload.get("turn_id"), False
+            elif kind in ("task_complete", "turn_aborted"):
+                model, effort, turn, closed = "", "", None, True
+        elif record.get("type") == "turn_context" and not closed:
+            if turn and payload.get("turn_id") != turn:
+                model, effort = "", ""
+                continue
+            model = pretty(payload.get("model"))
+            effort = payload.get("effort")
+    return model, effort if effort in EFFORT else ""
+
+
+def active_turn():
+    sid = os.environ.get("CODEX_THREAD_ID") or os.environ.get("CODEX_SESSION_ID", "")
+    if not ID.fullmatch(sid) or (os.environ.get("CODEX_SESSION_ID") or sid) != sid:
+        return "", ""
+    home = Path(os.environ.get("CODEX_HOME") or Path.home() / ".codex")
+    log = codex_log(home, sid)
+    if not log:
+        return "", ""
+    with log.open("rb") as stream:
+        return codex_metadata(stream, sid)
+
+
+def claude_metadata(stream, sid):
+    model = ""
+    for line in stream:
+        record = json.loads(line)
+        if record.get("sessionId", sid) != sid or record.get("isSidechain") or record.get("agentId"):
+            continue
+        message = record.get("message")
+        if not isinstance(message, dict):
+            continue
+        if record.get("type") == "user":
+            # A new request invalidates the older assistant's model, including after a switch.
+            if "content" not in message:
+                continue
+            content = message.get("content")
+            if (
+                not isinstance(content, list)
+                or not content
+                or not all(isinstance(v, dict) and v.get("type") == "tool_result" for v in content)
+            ):
+                model = ""
+            continue
+        if (
+            record.get("type", "assistant") == "assistant"
+            and message.get("role", "assistant") == "assistant"
+        ):
+            value = message.get("model") or ""
+            model = pretty(value) if value.startswith("claude-") else ""
+    return model
+
+
+def session_model():
+    sid = os.environ.get("CLAUDE_CODE_SESSION_ID", "")
+    if not ID.fullmatch(sid):
+        return ""
+    directory = Path(os.environ.get("CLAUDE_CONFIG_DIR") or Path.home() / ".claude") / "projects"
+    log = unique(directory, f"*/{sid}.jsonl")
+    if not log:
+        return ""
+    with log.open("rb") as stream:
+        return claude_metadata(stream, sid)
+
+
+def agent_line(message: str) -> str | None:
+    claude = bool(os.environ.get("CLAUDECODE") == "1" or os.environ.get("CLAUDE_CODE_SESSION_ID"))
+    codex = codex_running()
+    if not (claude or codex):
+        return None
+    if claude and codex:
+        raise ValueError("Conflicting agent identities. Retry from a single agent session.")
+    for delay in RETRY:
+        if delay:
+            time.sleep(delay)
+        try:
+            if claude:
+                tool = "Claude Code"
+                model = session_model()
+                setting = os.environ.get("CLAUDE_EFFORT", "")
+                effort = setting if setting in EFFORT else ""
+            else:
+                tool = "Codex"
+                model, effort = active_turn()
+            if model:
+                tag = " · ".join(part for part in (tool, model, effort) if part)
+                return "Agent-Source: session\nAgent: " + tag
+        except (OSError, ValueError, TypeError, AttributeError, KeyError, sqlite3.Error):
+            continue
+    raise ValueError(ERROR)
+
+
+def with_agent(message: str, line: str) -> str:
+    body, comments = message, ""
+    tail = re.search(r"(\n#[^\n]*)+\n?$", message)
+    if tail:
+        body, comments = message[: tail.start()], message[tail.start() :]
+    body = body.rstrip("\n")
+    trailer = re.search(r"(?im)^Co-Authored-By:", body)
+    if trailer:
+        return body[: trailer.start()] + line + "\n" + body[trailer.start() :] + "\n" + comments
+    return body + "\n\n" + line + "\n" + comments
+
+
+def main() -> int:
+    path = Path(sys.argv[1])
+    message = path.read_text(encoding="utf-8")
+    try:
+        line = agent_line(message)
+    except ValueError as exc:
+        print(str(exc), file=sys.stderr)
+        return 1
+    if line:
+        # A stale pasted trailer cannot replace the committing session's credit.
+        cleaned = re.sub(r"(?im)^Agent(?:-Source)?:[^\n]*(?:\n|$)", "", message)
+        if not any(s.strip() and not s.startswith("#") for s in cleaned.splitlines()):
+            print("Supply a commit message for the agent change.", file=sys.stderr)
+            return 1
+        path.write_text(with_agent(cleaned, line), encoding="utf-8")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
