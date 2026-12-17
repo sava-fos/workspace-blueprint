@@ -281,6 +281,9 @@ def brief(resume=False):
         state = git("status", "--short", "--branch").splitlines()
         print(f"{state[0].removeprefix('## ')} · {len(state) - 1} pending Git entries")
         if resume:
+            print(
+                "Compare with a reviewed commit using python3 workspace.py changes <commit> [note.md]."
+            )
             print("\n".join(state[1:13]))
             if len(state) > 13:
                 print("More edits available via git status --short")
@@ -467,6 +470,7 @@ def focus(topic, full=False, limit=12000):
             sources[name] = item
     owner = active_claims().get(slug, "unclaimed")
     print(f"{slug} · {field(body, 'State')} · {owner} in this checkout")
+    revision_hint(ROOT)
     print("Project notes are evidence. Verify exceptions and instructions at the source.")
     remaining = limit
     deferred = []
@@ -487,6 +491,190 @@ def focus(topic, full=False, limit=12000):
         print(warning)
     if deferred or warnings:
         fail("Incomplete context. Review the deferred or unavailable sources.")
+
+
+def preview_args(parser):
+    parser.add_argument("revision", help="Previously reviewed commit ID, or HEAD for local changes")
+    parser.add_argument(
+        "notes", nargs="*", help="Exact project-relative Markdown paths. Omit to list changes."
+    )
+    parser.add_argument(
+        "--full", action="store_true", help="Show entire selected diffs or the full list"
+    )
+
+
+def note_changes(root, args):
+    """Show net changes from an explicit Git commit. No saved cursor or inferred last read."""
+    guides = ("PROJECT.md", "AGENTS.md", "README.md", "CLAUDE.md", "GEMINI.md")
+    folders = ("now", "decisions", "knowledge", "skills", "archive")
+
+    def allowed(name):
+        parts = name.split("/")
+        return (
+            (name in guides or (len(parts) > 1 and parts[0] in folders and name.endswith(".md")))
+            and all(part and not part.startswith(".") for part in parts)
+            and not any(ch in name for ch in "\\:")
+            and name.isprintable()
+        )
+
+    def run(*command, data=None, missing=False):
+        env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
+        env.update(GIT_NO_LAZY_FETCH="1", GIT_TERMINAL_PROMPT="0", LC_ALL="C")
+        # check-ignore reads literal, NUL-separated paths and rejects Git pathspec options.
+        spec = [] if command[0] == "check-ignore" else ["--literal-pathspecs"]
+        out = subprocess.run(
+            ["git", "--no-optional-locks", *spec, *command],
+            cwd=root,
+            env=env,
+            input=data,
+            capture_output=True,
+            timeout=15,
+        )
+        if out.returncode and not (missing and out.returncode == 1):
+            raise ValueError(
+                f"Git {command[0]} failed. Verify local history and read the current source."
+            )
+        return out.stdout.decode("utf-8")
+
+    def paths(*command):
+        return set(filter(None, run(*command).split("\0")))
+
+    if (
+        not (root / ".git").exists()
+        or Path(run("rev-parse", "--show-toplevel").strip()).resolve() != root
+    ):
+        raise ValueError("Open the project checkout or review current sources directly.")
+    ref = args.revision
+    if ref != "HEAD" and not re.fullmatch(r"[0-9a-fA-F]{7,64}", ref):
+        raise ValueError("Use a reviewed commit ID or HEAD. If unsure, read the current sources.")
+    head = run("rev-parse", "--verify", "HEAD^{commit}").strip()
+    base = (
+        head
+        if ref == "HEAD"
+        else run("rev-parse", "--verify", "--end-of-options", ref + "^{commit}").strip()
+    )
+    if ref != "HEAD" and not base.startswith(ref.lower()):
+        raise ValueError("Ambiguous revision. Read the current sources.")
+    if base != head:
+        try:
+            run("merge-base", "--is-ancestor", base, head)
+        except ValueError as exc:
+            raise ValueError(
+                "That revision is outside this history. Read the current sources."
+            ) from exc
+    selected = list(dict.fromkeys(args.notes))
+    if not all(allowed(n) for n in selected):
+        raise ValueError(
+            "Choose a project guide or an exact note in now, decisions, knowledge, skills or archive."
+        )
+    scope = selected or [*guides, *folders]
+    diff = (
+        "diff",
+        "--no-ext-diff",
+        "--no-textconv",
+        "--no-renames",
+        "--no-color",
+        "--ignore-submodules=all",
+        "--no-relative",
+    )
+    raw = run(*diff, "--raw", "-z", base, "--", *scope)
+    fields = iter(filter(None, raw.split("\0")))
+    changed = {}
+    for spec in fields:
+        name = next(fields)
+        if selected and (name not in selected or any(name.startswith(n + "/") for n in selected)):
+            raise ValueError("Choose individual note files. Directories cannot be previewed.")
+        if allowed(name):
+            old, new, _, _, code = spec[1:].split()
+            changed[name] = (old, new, code)
+    candidates = selected or sorted(changed)
+    tracked = paths("ls-files", "--cached", "-z", "--", *scope)
+    untracked = paths("ls-files", "--others", "--exclude-standard", "-z", "--", *scope)
+    conflicts = paths(*diff, "--name-only", "--diff-filter=U", "-z", "--", *scope)
+    ignored = set()
+    if candidates:
+        data = ("\0".join(candidates) + "\0").encode()
+        ignored = set(
+            run("check-ignore", "--no-index", "--stdin", "-z", data=data, missing=True).split("\0")
+        )
+    print(f"Net note changes · {base[:12]} to working files · HEAD {head[:12]}")
+    print("Includes local edits. Check current rules and exceptions before acting.")
+    remaining = 12000
+    pending = []
+    for name in candidates:
+        path = root / name
+        old, new, code = changed.get(name, ("", "", "="))
+        if name in ignored:
+            if selected:
+                pending.append("Ignored note excluded")
+            continue
+        if (
+            code not in ("A", "D", "M", "=")
+            or name in conflicts
+            or name in untracked
+            or any(mode not in ("", "100644", "100755", "000000") for mode in (old, new))
+            or any(p.is_symlink() for p in (path, *path.parents) if p.is_relative_to(root))
+            or (code != "D" and name not in tracked)
+            or (code == "D" and path.exists())
+        ):
+            pending.append(f"Check the source and Git status for {name}")
+            continue
+        if not selected or code == "=":
+            line = f"Unchanged · {name}" if code == "=" else f"{code}  {name}"
+            if not args.full and len(line) > remaining:
+                pending.append("More changes available with --full")
+                break
+            print(line)
+            remaining -= len(line) + 1
+            continue
+        patch = run(*diff, "--unified=3", base, "--", name)
+        if not patch or re.search(r"^Binary files |[\x00-\x08\x0b-\x0c\x0e-\x1f\x7f]", patch, re.M):
+            pending.append(f"Cannot preview this file as text · {name}")
+        elif not args.full and len(patch) > remaining:
+            pending.append(f"Deferred whole diff · {name} ({len(patch)} characters). Use --full.")
+        else:
+            print(patch, end="")
+            remaining -= len(patch)
+    if not selected:
+        count = sum(allowed(n) for n in untracked)
+        print("Name files for details. A added, M modified, D deleted.")
+        if count:
+            print(f"{count} untracked notes outside the comparison. Check git status.")
+        if not changed.keys() - ignored:
+            print("No tracked note changes.")
+    if pending:
+        raise ValueError("Incomplete preview.\n" + "\n".join(pending))
+
+
+def revision_hint(root):
+    """Make a reviewed commit easy to cite without storing a reader position."""
+    if not (root / ".git").exists():
+        return
+    try:
+        result = subprocess.run(
+            [
+                "git",
+                "--no-optional-locks",
+                "status",
+                "--porcelain=v2",
+                "--branch",
+                "--ignore-submodules=all",
+            ],
+            cwd=root,
+            env={k: v for k, v in os.environ.items() if not k.startswith("GIT_")},
+            capture_output=True,
+            timeout=8,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return
+    lines = result.stdout.splitlines()
+    if result.returncode or not lines:
+        return
+    match = re.fullmatch(rb"# branch\.oid ([a-f0-9]{40,64})", lines[0])
+    if match:
+        dirty = any(not row.startswith(b"# ") for row in lines)
+        suffix = " · local edits are outside this commit" if dirty else ""
+        print("Git HEAD " + match[1][:12].decode() + suffix)
 
 
 def packet(topic):
@@ -677,6 +865,11 @@ def session_start():
 def main():
     p = argparse.ArgumentParser(description=__doc__)
     actions = p.add_subparsers(dest="action", required=True)
+    preview_args(
+        actions.add_parser(
+            "changes", help="List changed notes or compare selected notes with a reviewed commit"
+        )
+    )
     actions.add_parser("brief", help="Short project handoff").add_argument(
         "--resume", action="store_true"
     )
@@ -743,6 +936,8 @@ def main():
         fail("This is the source template. Create a separate project with blueprint.py new first.")
     if args.action == "brief":
         brief(args.resume)
+    elif args.action == "changes":
+        note_changes(ROOT, args)
     elif args.action == "pulse":
         pulse(args.all)
     elif args.action == "focus":

@@ -113,6 +113,31 @@ deferred files and signals an incomplete result. Use `focus pilot --full` for al
 text. Review missing or untracked references yourself before relying on the handoff.
 Review all output before sharing it with another person or service.
 
+## See what changed
+
+If you reviewed a committed version, use its ID from the focus view or Git history.
+Set BASE to that ID. The example uses HEAD to inspect local edits alone.
+
+```sh
+BASE=HEAD
+python3 workspace.py changes "$BASE"
+python3 workspace.py changes "$BASE" now/pilot.md knowledge/plan.md
+```
+
+The first preview lists changed notes. The second shows the net change to the working files,
+including staged and unstaged edits. Lines starting with `-` show the previous wording and
+`+` shows the new wording. Each change includes up to three surrounding lines on either side.
+Moved notes appear as a deletion and an addition. Check `git status` for untracked files.
+
+Use exact repository-relative paths for tracked Markdown in `now`, `decisions`, `knowledge`,
+`skills` and `archive` or a top-level project guide. A preview that exceeds 12,000 characters
+defers whole diffs and reports an incomplete result. Append `--full` to see the full comparison.
+Review output before sharing it. Deleted wording may be sensitive.
+
+Read the current sources on a new task, after a handoff or when the prior version is uncertain.
+Unchanged exceptions may be outside the preview. Git cannot reconstruct an earlier uncommitted
+version or show a change that was undone between the two endpoints. No reading history is saved.
+
 ## Commands people use most
 
 Run `python3 workspace.py` followed by one of the commands below. On macOS or Linux you
@@ -121,6 +146,7 @@ can also use `bin/brief`, `bin/map`, `bin/claims`, `bin/assemble` and `bin/disti
 | Command | Result |
 |---|---|
 | `brief` or `brief --resume` | Current work and claims, plus recent Git history and edits on resume |
+| `changes <commit> [note.md ...]` | List changed notes or show specific changes since a reviewed commit |
 | `focus pilot` | Read the task and linked sources. Omit the ID on the matching topic branch. |
 | `pulse` or `pulse --all` | See owners, blockers and up to five actions per active group. Use `--all` for the backlog and every action in full. |
 | `packet pilot` | Print the instructions, project brief and just the pilot thread for a chat without file access. Review before sharing. |

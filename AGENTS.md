@@ -12,6 +12,10 @@ Use the current request and primary sources to resolve contradictions in older n
 On a matching `topic/<id>` branch, `python3 workspace.py focus` gathers the task and its
 linked sources. Elsewhere pass the ID. Resolve missing or deferred sources before deciding.
 Use `python3 workspace.py pulse` for owners and blockers, or `pulse --all` for every next step.
+When continuing from a commit you actually reviewed, use `python3 workspace.py changes <commit>`
+to list changed notes. Add exact paths to see both sides of edits. Use `HEAD` for local edits alone.
+Read current sources after a handoff, compaction or change of scope. Check unchanged rules,
+permissions and exceptions before acting. A commit ID cannot recover earlier uncommitted edits.
 
 | Need | Start here |
 |---|---|
