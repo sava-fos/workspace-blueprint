@@ -68,15 +68,15 @@ def eligible(name):
     )
 
 
-def tree(repo, sha):
+def tree(repo, sha, folders=FOLDERS, accepts=eligible):
     notes = {}
-    for entry in git(repo, "ls-tree", "-rz", sha, "--", *FOLDERS).split(b"\0"):
+    for entry in git(repo, "ls-tree", "-rz", sha, "--", *folders).split(b"\0"):
         if not entry:
             continue
         head, raw = entry.split(b"\t", 1)
         mode, kind, oid = head.split()
         name = raw.decode()
-        if eligible(name) and kind == b"blob" and mode in REGULAR:
+        if accepts(name) and kind == b"blob" and mode in REGULAR:
             notes[name] = oid
     return notes
 
@@ -98,11 +98,13 @@ def material(repo, ids):
     return result
 
 
-def revisions(repo, base, head, topic):
-    """Only load text for the selected task and decision notes. Other dependencies use Git IDs."""
-    initial = tree(repo, base)
-    final = initial if base == head else tree(repo, head)
+def revisions(repo, base, head, topic, *, review=None):
+    """Task views use IDs for indirect sources. Reviews request an explicit set of guidance files."""
+    folders, accepts = review if review else (FOLDERS, eligible)
+    initial = tree(repo, base, folders, accepts)
+    final = initial if base == head else tree(repo, head, folders, accepts)
     steps = []
+    commits = []
     if base != head:
         if base.encode() not in git(repo, "rev-list", "--first-parent", head).splitlines():
             raise ValueError("Choose a reviewed commit on this first-parent history.")
@@ -121,19 +123,20 @@ def revisions(repo, base, head, topic):
             "-z",
             base + ".." + head,
             "--",
-            *FOLDERS,
+            *folders,
         )
         fields = iter(raw.split(b"\0"))
         for field in fields:
             if not field:
                 continue
             if not field.strip().startswith(b":"):
+                commits.append(field.strip().decode())
                 steps.append({})
                 continue
             name = next(fields, b"").decode()
             if not name or not steps:
                 raise ValueError("Incomplete Git history.")
-            if eligible(name):
+            if accepts(name):
                 mode, oid = field.strip().split()[1:4:2]
                 steps[-1][name] = oid if mode in REGULAR else None
     names = set(initial) | set(final)
@@ -153,7 +156,11 @@ def revisions(repo, base, head, topic):
         excluded = set(listed.decode().split("\0"))
 
     def need(name):
-        return name.startswith("decisions/") or (name.startswith("now/") and slug(name) == topic)
+        return (
+            review is not None
+            or name.startswith("decisions/")
+            or (name.startswith("now/") and slug(name) == topic)
+        )
 
     bodies = material(
         repo,
@@ -175,7 +182,7 @@ def revisions(repo, base, head, topic):
 
     def events():
         current = initial
-        for step in steps:
+        for revision, step in zip(commits, steps):
             after = current.copy()
             for n, value in parsed(step).items():
                 if value is None:
@@ -184,7 +191,10 @@ def revisions(repo, base, head, topic):
                     after[n] = value
             changed = {n for n in step if current.get(n) != after.get(n)}
             if changed:
-                yield current, after, changed
+                if review:
+                    yield revision, current, after, changed
+                else:
+                    yield current, after, changed
             current = after
         if current != final:
             raise ValueError("History did not reproduce the final note tree.")

@@ -185,6 +185,43 @@ Read the current sources on a new task, after a handoff or when the prior versio
 Unchanged exceptions may be outside the preview. Git cannot reconstruct an earlier uncommitted
 version or show a change that was undone between the two endpoints. No reading history is saved.
 
+## Review decisions
+
+Run `python3 workspace.py distill` for the normal health check and a short advisory report.
+The comparison uses the last seven days of local first-parent history or the first commit of
+a newer project. No schedule is installed. Use `python3 workspace.py distill --decisions`
+for all candidate locations, changed limits, earlier and current line ranges, and commit IDs.
+Add `--since` with a reviewed commit ID for a different window or `--json` for structured output.
+
+Check the earlier decision against the current passage, then read the surrounding conditions.
+Wording first added elsewhere in the same commit may be a move. Check local edits separately.
+The scan compares recurring wording in committed decisions, guides, skills and knowledge.
+It can miss paraphrases and short clauses. It never edits notes, grants permission or decides
+which version takes precedence.
+
+If two constraints already have explicit scope, `python3 workspace.py distill --compare-rules`
+accepts a JSON pair on standard input. Here is a pair of overlapping limits.
+
+```json
+[
+  {"topic":"capacity","group":"all","value":"max:15:items"},
+  {"topic":"capacity","group":"pilot","value":"min:16:items"}
+]
+```
+
+Use `capacity` for item counts, `spacing` for durations and `time` with the same `clock`
+for time windows. Operators are `min`, `max`, `eq` or `range`, with inclusive bounds and units
+`items`, `sec`, `min` or `hour`. For release, approval, drafting and publication, use topics
+`release`, `approve`, `draft`, or `publication` with `allow` or `deny`.
+Groups use `all` or slash-separated paths. Siblings are assumed disjoint. Optional `phase`,
+`channel` and `condition` default to all. Effective days start at `start` and exclude `until`.
+Only active rules participate. Mark a draft or retired rule with `status`. Explicit
+`exception` or `supersedes` values must point to the other rule's `ref`.
+
+A conflict means the supplied constraints cannot both hold. A clear result means they can
+coexist or their scopes do not overlap. Review uncertain inputs manually and check primary
+sources. No registry or extra fields on existing notes are required.
+
 ## Commands people use most
 
 Run `python3 workspace.py` followed by one of the commands below. On macOS or Linux you

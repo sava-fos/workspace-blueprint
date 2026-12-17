@@ -5,7 +5,11 @@ description: Review workspace continuity, stale guidance, competing decisions an
 
 # Review the workspace
 
-Use `python3 workspace.py check` for structural issues. Compare recent Git changes to the relevant
+Use `python3 workspace.py distill` for structural checks and the weekly decision review.
+Add `--decisions` for every location and source revision. Inspect the current passages and
+decision diff for older wording, changed limits and removed exceptions. Verify possible moves
+before dismissing them. Treat every finding as a lead. No match does not establish agreement.
+Check local edits and rephrased guidance separately. Compare recent Git changes to the relevant
 project instructions, open threads, primary evidence and decisions. Without Git, state that you
 reviewed only the available snapshot.
 

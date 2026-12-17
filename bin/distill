@@ -4,5 +4,5 @@ import runpy
 import sys
 from pathlib import Path
 
-sys.argv.insert(1, "check")
+sys.argv.insert(1, "distill")
 runpy.run_path(str(Path(__file__).resolve().parents[1] / "workspace.py"), run_name="__main__")

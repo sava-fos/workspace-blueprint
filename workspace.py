@@ -981,6 +981,27 @@ def session_start():
 def main():
     p = argparse.ArgumentParser(description=__doc__)
     actions = p.add_subparsers(dest="action", required=True)
+    actions.add_parser("distill", help="Workspace health and advisory decision review")
+    if sys.argv[1:2] == ["distill"]:
+        import runpy
+
+        flags = sys.argv[2:]
+        module = inside(ROOT / "bin/decision_review.py")
+        advisory = runpy.run_path(str(module))
+        if flags:
+            raise SystemExit(advisory["main"](ROOT, flags))
+        # Keep running the other check if a view is stale or history is missing.
+        failed = False
+        try:
+            audit()
+        except (ValueError, OSError, sqlite3.Error, subprocess.SubprocessError) as exc:
+            print(f"Workspace check incomplete · {exc}", file=sys.stderr)
+            failed = True
+        if not has_git():
+            print("No Git comparison available. Review current notes directly.")
+        elif advisory["main"](ROOT, flags):
+            failed = True
+        return sys.exit(1 if failed else 0)
     resume = actions.add_parser(
         "resume", help="Selected task, related changes, owners and optional release evidence"
     )
