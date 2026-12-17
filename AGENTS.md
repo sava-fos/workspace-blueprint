@@ -26,8 +26,10 @@ permissions and exceptions before acting. A commit ID cannot recover earlier unc
 | Approved project deliverables | `work/` |
 | Completed work | `archive/` and Git history |
 
-Use `python3 workspace.py map knowledge "phrase"` for matching locations. Substitute a Markdown
-file to read matching passages. Follow links and read the full source when details or exceptions matter.
+Use `python3 workspace.py map knowledge "phrase"` for matching locations or `map path/to/note.md`
+for an outline. For a precise handoff, `cite path/to/note.md 6` references the committed entry
+containing line 6. Use `locate "commit:path:line" --read` to verify and read it. Recheck any
+changed context. Follow links and read the full source when details or exceptions matter.
 Avoid repeating unchanged reads. Keep bulky results local and surface the findings, errors and evidence.
 
 ## Work together

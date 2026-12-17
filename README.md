@@ -113,6 +113,29 @@ deferred files and signals an incomplete result. Use `focus pilot --full` for al
 text. Review missing or untracked references yourself before relying on the handoff.
 Review all output before sharing it with another person or service.
 
+## Share one passage
+
+The outline recognizes Markdown headings, bold list items and bold labels at the start of
+a line, including indented updates. It ignores examples inside fenced code. Choose the
+line containing the update you need. For example, in a workspace with a committed plan,
+you could inspect it and cite the entry containing line 6.
+
+```sh
+python3 workspace.py map knowledge/plan.md
+python3 workspace.py cite knowledge/plan.md 6 --read
+```
+
+Copy the first output line, in the form `commit:path:line`, into a handoff. To check a
+reference, run `python3 workspace.py locate "commit:path:line" --read` with the actual value.
+Quote references containing spaces. Omit `--read` for a location without the passage.
+
+References work on clean tracked Markdown in the same repository. If the file changed,
+the locator reports the new range of a unique exact match and asks you to review the diff.
+It returns an error for changed context, missing history, a rewrite or ambiguity. Check the
+current source before relying on it. If a file was renamed or has local edits, use its
+current outline and inspect the original directly. Reading an entry does not replace
+checking the surrounding rules.
+
 ## See what changed
 
 If you reviewed a committed version, use its ID from the focus view or Git history.

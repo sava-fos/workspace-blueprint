@@ -487,6 +487,8 @@ def focus(topic, full=False, limit=12000):
         remaining -= len(content)
     for name in deferred:
         print(f"Read before deciding · {name} ({len(sources[name])} characters). Use map or --full.")
+        if name == thread:
+            outline_preview(sources[name])
     for warning in sorted(set(warnings)):
         print(warning)
     if deferred or warnings:
@@ -691,23 +693,132 @@ def packet(topic):
             )
 
 
-def sections(path):
-    lines = text(path).splitlines()
-    starts, fence = [], ""
-    for pos, raw in enumerate(lines):
+def passage_ranges(body, fallback="Opening text", fine=True):
+    """Partition Markdown without dropping lines. Keep whole parent decisions for handoffs."""
+    lines = body.splitlines(keepends=True)
+    marks, fence = [], ""
+    for i, line in enumerate(lines):
         if fence:
-            if raw.strip().startswith(fence) and not raw.strip().strip(fence[0]):
+            if line.strip().startswith(fence) and not line.strip().strip(fence[0]):
                 fence = ""
             continue
-        start = re.match(r"^ {0,3}(`{3,}|~{3,})", raw)
-        if start:
-            fence = start[1]
-        elif re.match(r"^#{1,6}\s+", raw):
-            starts.append(pos)
-    if lines and (not starts or starts[0]):
-        starts.insert(0, 0)
-    for a, b in zip(starts, starts[1:] + [len(lines)]):
-        yield a + 1, b, lines[a].lstrip("# ").strip(), "\n".join(lines[a:b])
+        marker = re.match(r"^ {0,3}(`{3,}|~{3,})", line)
+        if marker:
+            fence = marker[1]
+            continue
+        heading = re.match(r"^#{1,6}\s+(.+)", line)
+        bold = re.match(r"^ {0,3}(?:[-+*] )?\*\*(.+?)\*\*" if fine else r"^- \*\*(.+?)\*\*", line)
+        if heading or bold:
+            raw = (heading or bold)[1]
+            cleaned = re.sub(r"\[([^\]]+)\]\((?:<[^>]*>|[^)]*)\)", r"\1", raw)
+            marks.append((i, " ".join(cleaned.split())[:100]))
+    if lines and (not marks or marks[0][0]):
+        marks.insert(0, (0, fallback))
+    for (a, label), (b, _) in zip(marks, marks[1:] + [(len(lines), "")]):
+        yield a + 1, b, label, "".join(lines[a:b])
+
+
+def outline_preview(body):
+    parts = list(passage_ranges(body))
+    if len(parts) < 2:
+        return
+    print("Outline only · check surrounding sections before deciding")
+    for start, end, label, _ in parts[:25]:
+        print(f"  {start}-{end}  {label[:70]}")
+    if len(parts) > 25:
+        print(f"  {len(parts) - 25} more entries in the full outline")
+
+
+def passage_reference(root, name, line, read=False, revision=None):
+    """Resolve commit:path:line in a clean, tracked source, or fail explicitly."""
+    if revision is not None:
+        match = re.fullmatch(r"([0-9a-f]{7,64}):([^:]+):([1-9][0-9]*)", revision)
+        if not match:
+            raise ValueError("Use a commit:path:line reference from this repository.")
+        rev, name, line = match[1], match[2], int(match[3])
+    parts = name.split("/")
+    guides = ("PROJECT.md", "AGENTS.md", "CLAUDE.md", "GEMINI.md", "README.md")
+    folders = ("now", "decisions", "knowledge", "skills", "archive")
+    if (
+        not name.isprintable()
+        or ":" in name
+        or "\\" in name
+        or not name.endswith(".md")
+        or (name not in guides and parts[0] not in folders)
+        or any(not p or p.startswith(".") for p in parts)
+    ):
+        raise ValueError("Choose an exact repository-relative Markdown note or guide.")
+    path = root
+    for part in parts:
+        path /= part
+        if path.is_symlink():
+            raise ValueError("Linked paths cannot be cited.")
+    if not (root / ".git").exists() or not path.is_file():
+        raise ValueError("Source missing or moved. Check Git and reopen the current note.")
+
+    def run(*args, data=None, absent=False):
+        env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
+        env.update(GIT_OPTIONAL_LOCKS="0", GIT_NO_LAZY_FETCH="1", GIT_TERMINAL_PROMPT="0")
+        literal = [] if args[0] == "check-ignore" else ["--literal-pathspecs"]
+        r = subprocess.run(
+            ["git", *literal, *args], cwd=root, env=env, input=data, capture_output=True, timeout=12
+        )
+        if r.returncode and not (absent and r.returncode == 1):
+            raise ValueError("Cannot verify local history. Check the original commit and note.")
+        return r.stdout.decode("utf-8")
+
+    def source(sha):
+        row = run("ls-tree", "-z", sha, "--", name)
+        spec, _, found = row.partition("\t")
+        if found != name + "\0" or spec.split()[:2] not in (["100644", "blob"], ["100755", "blob"]):
+            raise ValueError("Expected a regular file at the cited revision.")
+        body = run("cat-file", "blob", spec.split()[2]).replace("\r\n", "\n")
+        if re.search(r"[\x00-\x08\x0b-\x0c\x0e-\x1f\x7f]", body):
+            raise ValueError("Choose a plain text note.")
+        return body
+
+    if run("check-ignore", "--no-index", "-z", "--stdin", data=(name + "\0").encode(), absent=True):
+        raise ValueError("Ignored notes cannot be cited.")
+    head = run("rev-parse", "--verify", "HEAD^{commit}").strip()
+    if run("ls-files", "--stage", "-z", "--", name).count("\0") != 1 or run(
+        "diff", "--cached", "--no-ext-diff", "--no-textconv", "--name-only", "-z", head, "--", name
+    ):
+        raise ValueError("Check untracked, staged or conflicting edits before citing this note.")
+    current = source(head)
+    if current != path.read_bytes().decode("utf-8").replace("\r\n", "\n"):
+        raise ValueError("Working edits differ from Git. Review the current file directly.")
+    previous = current
+    if revision is not None:
+        old = run("rev-parse", "--verify", "--end-of-options", rev + "^{commit}").strip()
+        if not old.startswith(rev):
+            raise ValueError("Ambiguous revision. Check the original reference.")
+        run("merge-base", "--is-ancestor", old, head)
+        if old != head:
+            previous = source(old)
+    part = next((p for p in passage_ranges(previous) if p[0] <= line <= p[1]), None)
+    if not part:
+        raise ValueError("Line outside the cited note.")
+    if previous != current:
+        hits = [p for p in passage_ranges(current) if p[3] == part[3]]
+        if len(hits) != 1 or sum(p[3] == part[3] for p in passage_ranges(previous)) != 1:
+            raise ValueError(
+                "Passage changed, missing or ambiguous. Reopen the source and review the diff."
+            )
+        start, end, title, _ = hits[0]
+        raise ValueError(
+            f"Exact passage at {name}:{start}-{end} · {title} — file changed. Review the diff before relying on it."
+        )
+    start, end, title, body = part
+    print(f"{head[:12]}:{name}:{start}")
+    if revision is not None or read:
+        print(f"{name}:{start}-{end} · {title}")
+    if read:
+        print("Selected passage only. Check surrounding rules and exceptions.")
+        sys.stdout.write(body)
+
+
+def sections(path, fine=True):
+    yield from passage_ranges(text(path), path.name, fine)
 
 
 def map_notes(scope, phrase):
@@ -865,6 +976,13 @@ def session_start():
 def main():
     p = argparse.ArgumentParser(description=__doc__)
     actions = p.add_subparsers(dest="action", required=True)
+    cite = actions.add_parser("cite", help="Cite the passage containing a line in a clean tracked note")
+    cite.add_argument("note")
+    cite.add_argument("line", type=int)
+    locate = actions.add_parser("locate", help="Verify a commit:path:line reference")
+    locate.add_argument("reference")
+    for cmd in (cite, locate):
+        cmd.add_argument("--read", action="store_true", help="Include the verified passage")
     preview_args(
         actions.add_parser(
             "changes", help="List changed notes or compare selected notes with a reviewed commit"
@@ -936,6 +1054,10 @@ def main():
         fail("This is the source template. Create a separate project with blueprint.py new first.")
     if args.action == "brief":
         brief(args.resume)
+    elif args.action == "cite":
+        passage_reference(ROOT, args.note, args.line, args.read)
+    elif args.action == "locate":
+        passage_reference(ROOT, "", 0, args.read, args.reference)
     elif args.action == "changes":
         note_changes(ROOT, args)
     elif args.action == "pulse":
