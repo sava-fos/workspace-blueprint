@@ -106,7 +106,7 @@ Run `python3 workspace.py` with a command below. Omit the ID for focus or resume
 | Command | What it shows |
 |---|---|
 | `focus pilot` | Current thread, project brief and linked sources |
-| `resume pilot` | Owner, next step, related sources and team status. Add `--all` for details or `--json` for data. |
+| `resume pilot` | Owner, next step or archived result, related sources and team status. Add `--all` for details or `--json` for data. |
 | `brief --resume` | Recent commits and open edits |
 | `pulse` or `pulse --all` | Team actions, five per active group or every action including the backlog |
 | `claims` | Local owners |
@@ -125,6 +125,10 @@ Omit `--read` for just the location. References require clean tracked Markdown. 
 changed, check the diff and surrounding exceptions even if the exact passage relocated.
 
 ## See what changed
+
+Closing a task moves its note into `archive/`. Use the same ID with `resume` for the recorded result
+or `focus --full` for the whole note. Neither reopens the task or reads private chat logs.
+Treat the result as history. Check current settings in the running system before acting.
 
 Use `resume pilot --since COMMIT` for related changes since a commit you reviewed, including
 temporary reversals. Co-edits are leads. `changes COMMIT` lists net changes. Add exact note

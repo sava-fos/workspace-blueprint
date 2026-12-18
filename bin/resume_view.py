@@ -20,7 +20,7 @@ FAILURES = (ValueError, OSError, subprocess.SubprocessError)
 
 
 def options(parser):
-    parser.add_argument("topic", nargs="?", help="Open thread ID")
+    parser.add_argument("topic", nargs="?", help="Open or archived thread ID")
     parser.add_argument("--since", metavar="COMMIT", help="First-parent commit you previously reviewed")
     parser.add_argument(
         "--all", action="store_true", help="Include the backlog and detailed change counts"
@@ -59,7 +59,7 @@ def eligible(name):
     parts = name.split("/")
     return (
         len(parts) > 1
-        and parts[0] in FOLDERS
+        and parts[0] in (*FOLDERS, "archive")
         and name.endswith(".md")
         and name.isprintable()
         and ":" not in name
@@ -100,7 +100,7 @@ def material(repo, ids):
 
 def revisions(repo, base, head, topic, *, review=None):
     """Task views use IDs for indirect sources. Reviews request an explicit set of guidance files."""
-    folders, accepts = review if review else (FOLDERS, eligible)
+    folders, accepts = review if review else ((*FOLDERS, f"archive/{topic}.md"), eligible)
     initial = tree(repo, base, folders, accepts)
     final = initial if base == head else tree(repo, head, folders, accepts)
     steps = []
@@ -159,7 +159,7 @@ def revisions(repo, base, head, topic, *, review=None):
         return (
             review is not None
             or name.startswith("decisions/")
-            or (name.startswith("now/") and slug(name) == topic)
+            or (name.startswith(("now/", "archive/")) and slug(name) == topic)
         )
 
     bodies = material(
@@ -274,7 +274,7 @@ def citations(body):
 
 
 def thread(notes, topic):
-    rows = [n for n in notes if n.startswith("now/") and slug(n) == topic]
+    rows = [n for n in notes if n.startswith(("now/", "archive/")) and slug(n) == topic]
     if len(rows) > 1:
         raise ValueError("Duplicate task IDs. Resolve the ambiguity first.")
     return rows[0] if rows else None
@@ -332,6 +332,8 @@ def transition(before, after, topic, rules):
         else:
             state = "edited"
         changes[source] = state
+    if old.startswith("now/") and new.startswith("archive/"):
+        return changes, "closed"
     return changes, "moved" if old != new else "edited" if before[old] != after[new] else None
 
 
@@ -364,7 +366,8 @@ def summarize(events, initial, final, topic, rules):
     return dict(activity), details, {n: c for n, c in paired.items() if n not in details}
 
 
-def dirty_notes(repo, head):
+def dirty_notes(repo, head, topic):
+    folders = (*FOLDERS, f"archive/{topic}.md")
     changed = git(
         repo,
         "diff",
@@ -375,10 +378,7 @@ def dirty_notes(repo, head):
         "-z",
         head,
         "--",
-        "now",
-        "knowledge",
-        "decisions",
-        "skills",
+        *folders,
     )
     new = git(
         repo,
@@ -387,10 +387,7 @@ def dirty_notes(repo, head):
         "--exclude-standard",
         "-z",
         "--",
-        "now",
-        "knowledge",
-        "decisions",
-        "skills",
+        *folders,
     )
     return {n for n in (changed + new).decode().split("\0") if n and eligible(n)}
 
@@ -576,7 +573,7 @@ def run(root, args, entries, ranges, compare, focus_cmd, warnings=()):
         if not (root / ".git").exists():
             raise ValueError("Git history unavailable. Read current notes.")
         head = commit(root, "HEAD")
-        dirty = dirty_notes(root, head)
+        dirty = dirty_notes(root, head, topic)
         if args.since:
             if args.since == "HEAD":
                 raise ValueError("Use a previously reviewed commit ID.")
@@ -634,7 +631,7 @@ def run(root, args, entries, ranges, compare, focus_cmd, warnings=()):
             warnings.append(evidence["problem"])
     if head:
         try:
-            if commit(root, "HEAD") != head or dirty_notes(root, head) != dirty:
+            if commit(root, "HEAD") != head or dirty_notes(root, head, topic) != dirty:
                 warnings.append("Checkout changed during review. Refresh this view.")
         except FAILURES:
             warnings.append("Could not recheck Git. Refresh this view.")
@@ -656,6 +653,7 @@ def run(root, args, entries, ranges, compare, focus_cmd, warnings=()):
         handoff=evidence,
         warnings=warnings,
         next_action=title.get("next_action", ""),
+        result=title.get("result", ""),
     )
     print(json.dumps(card, ensure_ascii=False) if args.json else render(card, args.all))
     return 1 if warnings else 0
@@ -673,6 +671,8 @@ def render(card, expand=False):
         out.append(f"{row['group']} · {row['owner']}")
     else:
         out.append("Ownership unknown. Check current claims.")
+    if card["result"]:
+        out.append("Result · " + card["result"])
     if card["next_action"]:
         out.append("Next · " + card["next_action"])
     out.append("Sources · " + card["focus"] + " " + shlex.quote(card["task"]))

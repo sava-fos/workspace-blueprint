@@ -13,6 +13,7 @@ purpose and open the first useful task. Ask only about missing information that 
   unchanged exceptions after a handoff, compaction or scope change. Resolve missing or deferred
   passages before deciding. A commit cannot recover earlier uncommitted edits.
 - Use [the guide](README.md) for searches, citations, diffs and verification. Co-edits are clues.
+  Read current settings from the running system. Document where to check them and how they work.
   Verify installation, tests and service health independently. Keep large outputs local and report
   relevant evidence, errors and omissions.
 

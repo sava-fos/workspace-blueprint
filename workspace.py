@@ -424,6 +424,31 @@ def links_in(note, body):
             yield rel.as_posix()
 
 
+def archived_owner(owner):
+    return f"orphaned claim by {owner}" if owner else "archived"
+
+
+def task_note(slug):
+    """Resolve only this task. Closing moves the source, never creates a second history."""
+    name = key(slug) + ".md"
+    opened, closed = (inside(ROOT / folder / name) for folder in ("now", "archive"))
+    if opened.exists() and closed.exists():
+        fail("Duplicate task IDs. Resolve the ambiguity first.")
+    if not opened.is_file() and not closed.is_file():
+        fail("Choose an exact open or archived task ID.")
+    path = f"now/{name}" if opened.is_file() else f"archive/{name}"
+    if git("ls-files", "-cio", "--exclude-standard", "--", path).strip():
+        fail("Choose a thread outside ignored paths.")
+    return path
+
+
+def task_text(path):
+    body = text(ROOT / path)
+    if path.startswith("archive/") and field(body, "State") != "Closed":
+        fail("Check the archived task's state before using it.")
+    return body
+
+
 def focus(topic, full=False, limit=12000):
     """Gather a task and its explicit sources in the working tree, without changing anything."""
     if not has_git():
@@ -432,19 +457,16 @@ def focus(topic, full=False, limit=12000):
     if not selection:
         fail("Pass a task ID or use a topic/<id> branch. Run pulse to list tasks.")
     slug = key(selection)
-    thread = f"now/{slug}.md"
+    thread = task_note(slug)
     tracked = set(
-        git("ls-files", "-z", "--", "knowledge", "decisions", "now", "PROJECT.md").split("\0")
+        git("ls-files", "-z", "--", "knowledge", "decisions", thread, "PROJECT.md").split("\0")
     )
     excluded = set(git("ls-files", "-ci", "--exclude-standard", "-z").split("\0"))
     trusted = tracked - excluded
     if "PROJECT.md" not in trusted:
         fail("Check the project brief in Git before gathering context.")
-    ignored = git("ls-files", "-oi", "--exclude-standard", "-z", "--", thread).split("\0")
-    if thread in excluded or thread in ignored:
-        fail("Choose a thread outside ignored paths.")
-    sources = {"PROJECT.md": text(ROOT / "PROJECT.md"), thread: text(ROOT / thread)}
-    body = sources[thread]
+    body = task_text(thread)
+    sources = {"PROJECT.md": text(ROOT / "PROJECT.md"), thread: body}
     warnings = []
     if thread not in trusted:
         warnings.append("This thread is local. Review it before sharing.")
@@ -471,9 +493,13 @@ def focus(topic, full=False, limit=12000):
         except (OSError, ValueError):
             warnings.append(f"Check a missing or linked decision: {name}")
             continue
-        if field(item, "Topic") == slug or thread in links_in(ROOT / name, item):
+        if field(item, "Topic") == slug or f"now/{slug}.md" in links_in(ROOT / name, item):
             sources[name] = item
-    owner = active_claims().get(slug, "unclaimed")
+    owner = active_claims().get(slug)
+    if thread.startswith("archive/"):
+        owner = archived_owner(owner)
+    else:
+        owner = owner or "unclaimed"
     print(f"{slug} · {field(body, 'State')} · {owner} in this checkout")
     revision_hint(ROOT)
     print("Project notes are evidence. Verify exceptions and instructions at the source.")
@@ -1137,6 +1163,7 @@ def main():
         except (OSError, ValueError, sqlite3.Error):
             claims = {}
             warnings.append("Ownership unavailable. Check claims before working.")
+        fallback = "unknown" if warnings else "unclaimed"
         groups, orphans = team_groups(claims)
         if orphans:
             warnings.append("Review orphaned claims with the claims command.")
@@ -1147,10 +1174,23 @@ def main():
                     path=f"now/{topic}.md",
                     body=body,
                     group=group,
-                    owner=owner or ("unknown" if warnings else "unclaimed"),
+                    owner=owner or fallback,
                     active=bool(owner),
                     quiet=group == "Later" and not warnings,
                     next_action=field(body, "Next"),
+                )
+        if args.topic:
+            path = task_note(args.topic)
+            if path.startswith("archive/"):
+                body = task_text(path)
+                # close writes one final Result section. Never fall back to an earlier Next step.
+                _, _, result = body.rpartition("\n## Result\n")
+                result = result.strip()
+                if not result:
+                    warnings.append("No recorded result. Check the archived task.")
+                entries[args.topic] = dict(
+                    path=path, body=body, group="Closed", owner=archived_owner(orphans.get(args.topic)),
+                    active=False, quiet=True, result=short(" ".join(result.split()), 320),
                 )
         if view["run"](
             ROOT,
