@@ -13,8 +13,9 @@ Check local edits and rephrased guidance separately. Compare recent Git changes 
 project instructions, open threads, primary evidence and decisions. Without Git, state that you
 reviewed only the available snapshot.
 
-- Check whether another person could pick up each active thread. Compare the next step with the
-  goal, current status and source. Surface missing owners or outcomes. Keep genuine questions
+- Check whether another person could pick up each active thread. Compare the current summary
+  and next step with the goal, latest evidence and original source. Preserve earlier findings
+  and any unresolved exceptions. Surface missing owners or outcomes. Keep genuine questions
   separate from tasks that can proceed independently.
 - Check the stated reason, scope and effective dates. Look for expired exceptions, examples used
   as current facts and one-time choices turned into permanent constraints. Preserve valid exceptions

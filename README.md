@@ -69,7 +69,7 @@ Edit the original notes. Run `python3 workspace.py brief` for an overview.
 ```sh
 python3 workspace.py start pilot "Choose the pilot" --next "Compare two sites"
 python3 workspace.py claim pilot --by analyst
-python3 workspace.py handoff pilot --by analyst --state waiting --next "Confirm site" --note "Costs checked."
+python3 workspace.py handoff pilot --by analyst --state waiting --next "Confirm site" --current "Both sites fit the budget. Only North has step-free access." --note "Costs checked."
 python3 workspace.py decide location "Pilot site" --topic pilot --choice "North" --why "Available" --source "Owner approval"
 python3 workspace.py close pilot --result "Site confirmed."
 ```
@@ -78,6 +78,11 @@ Use short lowercase IDs with digits or hyphens. Claims apply to this checkout, e
 24 hours and renew on repeat. Use `release pilot --by analyst` to release early. Handoffs
 and closure release the claim. Direct file edits bypass claims. Across clones, record the owner
 in the thread and coordinate through Git.
+
+For a long task, use `--current` on `start` or `handoff` to keep a short, dated account of
+the goal, current state, what the evidence showed and what remains unresolved. Link the
+evidence in the same line. Replacing the summary keeps the earlier version in the handoff
+log. Omit `--current` to leave it alone. Use `--note` for details you only need in the log.
 
 To write `now/pilot.md` by hand, use the layout below with today’s date. Keep the next step
 and its conditions together on one `**Next**` line before the handoff. Other states are
@@ -91,6 +96,7 @@ the filename tells you when the decision was written.
 **State** Active
 **Next** Compare two sites after the host confirms access
 **Updated** YYYY-MM-DD
+**Current** YYYY-MM-DD · We need step-free access. [Site checks](../knowledge/sites.md) favor North.
 
 ## Handoff
 What are we trying to accomplish, what was checked and what is still open?
@@ -109,7 +115,7 @@ Run `python3 workspace.py` with a command below. Omit the ID for focus or resume
 | Command | What it shows |
 |---|---|
 | `focus pilot` | Current thread, project brief and linked sources |
-| `resume pilot` | Owner, next step or archived result, related sources and team status. Add `--all` for details or `--json` for data. |
+| `resume pilot` | Owner, current summary and next step or archived result, related sources and team status. Add `--all` for details or `--json` for data. |
 | `brief --resume` | Recent commits and open edits |
 | `pulse` or `pulse --all` | Team actions, five per active group or every action including the backlog |
 | `claims` | Local owners |
@@ -144,7 +150,7 @@ paths for diffs. Use `HEAD` for local edits alone. Check untracked files with `g
 Git cannot recover earlier unsaved text. No last-read position is stored.
 
 Focus and change previews defer whole files over 12,000 source characters. If the task is
-deferred, focus shows a short opening and the recorded next step, or the result for a closed
+deferred, focus shows a short opening, current summary and next step, or the result for a closed
 task. A preview still reports incomplete context. Use `--full` for complete output.
 After a handoff or compaction, check the goal, scope and dates against the source. Review deleted
 text before sharing. For a deployment, add `--release SOURCE DEPLOYED COMMIT RECEIPT` to

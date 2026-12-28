@@ -652,6 +652,7 @@ def run(root, args, entries, ranges, compare, focus_cmd, warnings=()):
         dirty_count=len(dirty),
         handoff=evidence,
         warnings=warnings,
+        current_context=title.get("current_context", ""),
         next_action=title.get("next_action", ""),
         result=title.get("result", ""),
     )
@@ -673,6 +674,8 @@ def render(card, expand=False):
         out.append("Ownership unknown. Check current claims.")
     if card["result"]:
         out.append("Result · " + card["result"])
+    if card.get("current_context"):
+        out.append("Current · " + card["current_context"])
     if card["next_action"]:
         out.append("Recorded next step · " + card["next_action"])
     out.append("Sources · " + card["focus"] + " " + shlex.quote(card["task"]))

@@ -91,21 +91,22 @@ def title(body):
     return found[1].strip() if found else ""
 
 
-def next_field(body):
-    """Only the single Next field in the task header can direct a handoff."""
+def task_field(body, name):
+    """Only one explicit field in the task header can direct a handoff."""
     header = body.partition("\n## Handoff")[0]
-    steps = [(start, block.rstrip()) for start, _, _, block in passage_ranges(header)
-             if block.startswith("**Next**")]
-    lines = [start for start, _ in steps]
-    if len(steps) == 1:
-        match = re.fullmatch(r"\*\*Next\*\*[ \t]+(.+)", steps[0][1])
+    marker = f"**{name}**"
+    fields = [(start, block.rstrip()) for start, _, _, block in passage_ranges(header)
+              if block.startswith(marker)]
+    lines = [start for start, _ in fields]
+    if len(fields) == 1:
+        match = re.fullmatch(re.escape(marker) + r"[ \t]+(.+)", fields[0][1])
         if match:
             return lines, match[1].strip()
     return lines, ""
 
 
 def next_preview(body, path, limit=120):
-    lines, action = next_field(body)
+    lines, action = task_field(body, "Next")
     if not action:
         location = path + (":" + ",".join(map(str, lines)) if lines else "")
         return f"Check the Next field in {location}"
@@ -114,21 +115,47 @@ def next_preview(body, path, limit=120):
     return action
 
 
+def current_preview(body, path):
+    lines, value = task_field(body, "Current")
+    if not lines:
+        return ""
+    if not value or len(value) > 4 * PREVIEW_LIMIT:
+        return f"Check the full summary in {path}:" + ",".join(map(str, lines))
+    return value
+
+
+def update_current(body, summary, today):
+    """Keep one dated summary on the task and preserve previous evidence in its log."""
+    if summary is None:
+        return body
+    header, marker, rest = body.partition("\n## Handoff")
+    if not marker:
+        fail("Add a ## Handoff section before recording the current summary.")
+    value = f"{today} · {line(summary)}"
+    lines, previous = task_field(body, "Current")
+    if lines:
+        if previous == value:
+            return body
+        body = replace_field(body, "Current", value)
+        return body.rstrip() + f"\n\n**Earlier summary** {previous}\n"
+    return header.rstrip() + f"\n\n**Current** {value}\n" + marker + rest
+
+
 def field(body, name):
     if name == "Next":
-        return next_field(body)[1]
+        return task_field(body, name)[1]
     match = re.search(r"^\*\*" + name + r"\*\*[ \t]+(.+)$", body, re.M)
     return match[1].strip() if match else ""
 
 
 def replace_field(body, name, value):
-    if name == "Next":
-        lines, action = next_field(body)
+    if name in ("Next", "Current"):
+        lines, action = task_field(body, name)
         if not action:
-            fail("Expected exactly one single-line **Next** field in the task header.")
+            fail(f"Expected exactly one single-line **{name}** field in the task header.")
         rows = body.splitlines(keepends=True)
         index = lines[0] - 1
-        rows[index] = "**Next** " + line(value) + ("\n" if rows[index].endswith("\n") else "")
+        rows[index] = f"**{name}** " + line(value) + ("\n" if rows[index].endswith("\n") else "")
         return "".join(rows)
     pattern = r"^\*\*" + name + r"\*\*[ \t]+(.+)$"
     if len(re.findall(pattern, body, re.M)) != 1:
@@ -271,6 +298,7 @@ def change(args):
                 f"# {line(args.title)}\n\n**State** {args.state}\n\n**Next** {line(args.next)}\n\n"
                 f"**Updated** {today}\n\n## Handoff\n\n"
             )
+            content = update_current(content, args.current, today)
             write(path, content + (args.note or "").strip() + "\n", new=True)
         elif action == "decide":
             scope = ""
@@ -298,6 +326,7 @@ def change(args):
                 body = replace_field(body, "Next", args.next)
                 if args.state:
                     body = replace_field(body, "State", args.state)
+                body = update_current(body, args.current, today)
                 if args.note:
                     body = body.rstrip() + f"\n\n**{today}** {line(args.note)}\n"
                 write(path, body)
@@ -562,6 +591,9 @@ def focus(topic, full=False, limit=12000):
                 opening = next(passage_ranges(body), None)
                 if opening and opening[3].startswith("# ") and len(opening[3]) <= PREVIEW_LIMIT:
                     print(opening[3].strip())
+                current = current_preview(body, thread)
+                if current:
+                    print("Current · " + current)
                 print("Recorded next step · " + next_preview(body, thread, PREVIEW_LIMIT))
             outline_preview(sources[name])
     for warning in sorted(set(warnings)):
@@ -1192,6 +1224,7 @@ def main():
                 default="Active" if name == "start" else None,
             )
             q.add_argument("--next", required=True)
+            q.add_argument("--current", help="Record the current understanding and keep the previous summary in the log")
             q.add_argument("--note")
         if name == "decide":
             q.add_argument("--topic", help="Attach this choice to an open thread ID")
@@ -1259,6 +1292,8 @@ def main():
                     path=path, body=body, group="Closed", owner=archived_owner(orphans.get(args.topic)),
                     active=False, quiet=True, result=result,
                 )
+            else:
+                entries[args.topic]["current_context"] = current_preview(entries[args.topic]["body"], path)
         if view["run"](
             ROOT,
             args,
