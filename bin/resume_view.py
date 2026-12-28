@@ -674,7 +674,7 @@ def render(card, expand=False):
     if card["result"]:
         out.append("Result · " + card["result"])
     if card["next_action"]:
-        out.append("Next · " + card["next_action"])
+        out.append("Recorded next step · " + card["next_action"])
     out.append("Sources · " + card["focus"] + " " + shlex.quote(card["task"]))
     for warning in card["warnings"]:
         if not card["handoff"] or warning != card["handoff"].get("problem"):

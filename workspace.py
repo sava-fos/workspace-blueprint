@@ -23,6 +23,7 @@ ROOT = Path(__file__).resolve().parent
 STATES = ("Active", "Next", "Waiting", "Later")
 SOURCES = ("now", "decisions", "knowledge", "skills", "archive")
 VIEWS = ("NOW.md", "DECISIONS.md")
+PREVIEW_LIMIT = 600  # Keep each short passage whole, including any limits on the action.
 
 
 def fail(message):
@@ -90,12 +91,45 @@ def title(body):
     return found[1].strip() if found else ""
 
 
+def next_field(body):
+    """Only the single Next field in the task header can direct a handoff."""
+    header = body.partition("\n## Handoff")[0]
+    steps = [(start, block.rstrip()) for start, _, _, block in passage_ranges(header)
+             if block.startswith("**Next**")]
+    lines = [start for start, _ in steps]
+    if len(steps) == 1:
+        match = re.fullmatch(r"\*\*Next\*\*[ \t]+(.+)", steps[0][1])
+        if match:
+            return lines, match[1].strip()
+    return lines, ""
+
+
+def next_preview(body, path, limit=120):
+    lines, action = next_field(body)
+    if not action:
+        location = path + (":" + ",".join(map(str, lines)) if lines else "")
+        return f"Check the Next field in {location}"
+    if limit is not None and len(action) > limit:
+        return f"See {path}:{lines[0]} for the complete step"
+    return action
+
+
 def field(body, name):
+    if name == "Next":
+        return next_field(body)[1]
     match = re.search(r"^\*\*" + name + r"\*\*[ \t]+(.+)$", body, re.M)
     return match[1].strip() if match else ""
 
 
 def replace_field(body, name, value):
+    if name == "Next":
+        lines, action = next_field(body)
+        if not action:
+            fail("Expected exactly one single-line **Next** field in the task header.")
+        rows = body.splitlines(keepends=True)
+        index = lines[0] - 1
+        rows[index] = "**Next** " + line(value) + ("\n" if rows[index].endswith("\n") else "")
+        return "".join(rows)
     pattern = r"^\*\*" + name + r"\*\*[ \t]+(.+)$"
     if len(re.findall(pattern, body, re.M)) != 1:
         fail(f"Expected exactly one **{name}** field. Check the original note.")
@@ -273,10 +307,9 @@ def change(args):
 
 
 def brief(resume=False):
-    print(project())
-    purpose = re.search(r"(?m)^## Purpose\s*\n([^\n#]+)", text(ROOT / "PROJECT.md"))
-    if purpose and not purpose[1].startswith("_"):
-        print("Purpose · " + short(purpose[1].strip(), 180))
+    note = text(ROOT / "PROJECT.md")
+    print(title(note) or ROOT.name)
+    project_preview(note, 180)
     if has_git():
         state = git("status", "--short", "--branch").splitlines()
         print(f"{state[0].removeprefix('## ')} · {len(state) - 1} pending Git entries")
@@ -298,7 +331,7 @@ def brief(resume=False):
     current = branch_topic()
     selected = dict(items).get(current)
     if selected and not resume:
-        action = short(field(selected, "Next") or "Check the note")
+        action = next_preview(selected, f"now/{current}.md")
         print(
             f"On this branch · {current} · {field(selected, 'State') or '?'} · "
             f"{held.get(current, 'unclaimed')} · {action}"
@@ -325,7 +358,8 @@ def brief(resume=False):
     for slug, body in items[:12]:
         who = f" · claimed by {held[slug]}" if slug in held else ""
         print(
-            f"{field(body, 'State') or '?'} · {slug}{who} · {short(title(body), 65)} → {short(field(body, 'Next'))}"
+            f"{field(body, 'State') or '?'} · {slug}{who} · {short(title(body), 65)} → "
+            + next_preview(body, f"now/{slug}.md")
         )
     if len(items) > 12:
         print(f"{len(items) - 12} more threads in now/.")
@@ -375,8 +409,8 @@ def pulse(show_all=False):
         items.sort(key=lambda item: field(item[2], "Updated"), reverse=True)
         visible = items if show_all else (items[:5] if group != "Later" else [])
         for topic, owner, body in visible:
-            action = field(body, "Next") or "Check the note"
-            print(f"- {topic} · {owner or 'unclaimed'} · {action if show_all else short(action, 152)}")
+            action = next_preview(body, f"now/{topic}.md", None if show_all else 152)
+            print(f"- {topic} · {owner or 'unclaimed'} · {action}")
         if len(items) > len(visible):
             print(f"{len(items) - len(visible)} more · python3 workspace.py pulse --all")
     for topic in sorted(owners):
@@ -518,7 +552,17 @@ def focus(topic, full=False, limit=12000):
         remaining -= len(content)
     for name in deferred:
         print(f"Read before deciding · {name} ({len(sources[name])} characters). Use map or --full.")
-        if name == thread:
+        if name == "PROJECT.md":
+            project_preview(sources[name], PREVIEW_LIMIT)
+        elif name == thread:
+            print("Preview only · verify dates, scope and exceptions in the full note.")
+            if thread.startswith("archive/"):
+                print("Result · " + (result_preview(thread, body) or "Check the archived task"))
+            else:
+                opening = next(passage_ranges(body), None)
+                if opening and opening[3].startswith("# ") and len(opening[3]) <= PREVIEW_LIMIT:
+                    print(opening[3].strip())
+                print("Recorded next step · " + next_preview(body, thread, PREVIEW_LIMIT))
             outline_preview(sources[name])
     for warning in sorted(set(warnings)):
         print(warning)
@@ -720,11 +764,12 @@ def packet(topic):
     else:
         for slug, body in notes("now"):
             print(
-                f"- {slug} · {field(body, 'State')} · {short(title(body))} · {short(field(body, 'Next'))}"
+                f"- {slug} · {field(body, 'State')} · {short(title(body))} · "
+                + next_preview(body, f"now/{slug}.md")
             )
 
 
-def passage_ranges(body, fallback="Opening text", fine=True):
+def passage_ranges(body, fallback="Opening text", fine=True, top_sections=False):
     """Partition Markdown without dropping lines. Keep whole parent decisions for handoffs."""
     lines = body.splitlines(keepends=True)
     marks, fence = [], ""
@@ -738,6 +783,8 @@ def passage_ranges(body, fallback="Opening text", fine=True):
             fence = marker[1]
             continue
         heading = re.match(r"^#{1,6}\s+(.+)", line)
+        if top_sections and not line.startswith(("# ", "## ")):
+            continue
         bold = re.match(r"^ {0,3}(?:[-+*] )?\*\*(.+?)\*\*" if fine else r"^- \*\*(.+?)\*\*", line)
         if heading or bold:
             raw = (heading or bold)[1]
@@ -747,6 +794,28 @@ def passage_ranges(body, fallback="Opening text", fine=True):
         marks.insert(0, (0, fallback))
     for (a, label), (b, _) in zip(marks, marks[1:] + [(len(lines), "")]):
         yield a + 1, b, label, "".join(lines[a:b])
+
+
+def project_preview(body, limit):
+    """Use only the two public orientation sections, never part of a condition."""
+    for start, end, label, block in passage_ranges(body, top_sections=True):
+        if label not in ("Purpose", "Current priority") or not block.startswith("## "):
+            continue
+        value = " ".join(block.partition("\n")[2].split())
+        if value and not value.startswith("_"):
+            print(f"{label} · " + (value if len(value) <= limit else f"See PROJECT.md:{start}-{end}"))
+
+
+def result_preview(path, body):
+    # Closure appends the final result. Ignore examples in fenced code.
+    for start, _, _, block in reversed(list(passage_ranges(body, top_sections=True))):
+        if block.startswith("## Result\n"):
+            lines = body.splitlines()
+            value = " ".join(" ".join(lines[start:]).split())
+            if len(value) > PREVIEW_LIMIT:
+                return f"See {path}:{start}-{len(lines)} for the complete result"
+            return value
+    return ""
 
 
 def outline_preview(body):
@@ -1177,20 +1246,18 @@ def main():
                     owner=owner or fallback,
                     active=bool(owner),
                     quiet=group == "Later" and not warnings,
-                    next_action=field(body, "Next"),
+                    next_action=next_preview(body, f"now/{topic}.md", PREVIEW_LIMIT),
                 )
         if args.topic:
             path = task_note(args.topic)
             if path.startswith("archive/"):
                 body = task_text(path)
-                # close writes one final Result section. Never fall back to an earlier Next step.
-                _, _, result = body.rpartition("\n## Result\n")
-                result = result.strip()
+                result = result_preview(path, body)
                 if not result:
                     warnings.append("No recorded result. Check the archived task.")
                 entries[args.topic] = dict(
                     path=path, body=body, group="Closed", owner=archived_owner(orphans.get(args.topic)),
-                    active=False, quiet=True, result=short(" ".join(result.split()), 320),
+                    active=False, quiet=True, result=result,
                 )
         if view["run"](
             ROOT,

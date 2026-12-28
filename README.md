@@ -79,18 +79,21 @@ Use short lowercase IDs with digits or hyphens. Claims apply to this checkout, e
 and closure release the claim. Direct file edits bypass claims. Across clones, record the owner
 in the thread and coordinate through Git.
 
-To write `now/pilot.md` by hand, use the layout below with today’s date. Other states are
+To write `now/pilot.md` by hand, use the layout below with today’s date. Keep the next step
+and its conditions together on one `**Next**` line before the handoff. Other states are
 `Next`, `Waiting` and `Later`. Move completed tasks to `archive/` with their outcome.
 In `decisions/YYYY-MM-DD-<id>.md`, include a title, `**Source**`, choice, scope and reason.
+For temporary exceptions, record the exact dates or the event that ends them. The date in
+the filename tells you when the decision was written.
 
 ```markdown
 # Choose the pilot
 **State** Active
-**Next** Compare two sites
+**Next** Compare two sites after the host confirms access
 **Updated** YYYY-MM-DD
 
 ## Handoff
-What changed, what was checked and what is still open?
+What are we trying to accomplish, what was checked and what is still open?
 ```
 
 </details>
@@ -112,9 +115,14 @@ Run `python3 workspace.py` with a command below. Omit the ID for focus or resume
 | `claims` | Local owners |
 | `packet pilot` | Instructions and handoff for an assistant without file access. Review before sharing. |
 
+The brief shows the purpose and current priority you fill in on `PROJECT.md`. Keep those
+sections short and suitable for a startup brief. If a step or section is too long for a
+short view, follow its line reference to read all the conditions.
+
 Link a tracked guide in the task with `[Plan](../knowledge/plan.md)`. Focus reads current
 files including local edits, direct knowledge and decision links, and decisions tagged for
 the task or linking back. Check external, missing, untracked and unlinked sources separately.
+Say how to use an example. An old announcement can illustrate tone even if its offer has expired.
 
 ## Share one passage
 
@@ -135,8 +143,10 @@ temporary reversals. Co-edits are leads. `changes COMMIT` lists net changes. Add
 paths for diffs. Use `HEAD` for local edits alone. Check untracked files with `git status`.
 Git cannot recover earlier unsaved text. No last-read position is stored.
 
-Focus and change previews defer whole files over 12,000 source characters. Use `--full` for
-complete output. Reopen sources after a handoff, warning or scope change. Review deleted
+Focus and change previews defer whole files over 12,000 source characters. If the task is
+deferred, focus shows a short opening and the recorded next step, or the result for a closed
+task. A preview still reports incomplete context. Use `--full` for complete output.
+After a handoff or compaction, check the goal, scope and dates against the source. Review deleted
 text before sharing. For a deployment, add `--release SOURCE DEPLOYED COMMIT RECEIPT` to
 resume. Use a checkout with main, a separate deployed root and a trusted JSON receipt with
 a `commit` field. Check uncovered files, built outputs, tests and service health independently.
