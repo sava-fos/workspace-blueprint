@@ -1160,6 +1160,12 @@ def main():
         # Keep running the other check if a view is stale or history is missing.
         failed = False
         try:
+            for row in advisory["outcome_checks"](ROOT):
+                print(row)
+        except (OSError, ValueError) as exc:
+            print(f"Outcome review incomplete · {exc}", file=sys.stderr)
+            failed = True
+        try:
             audit()
         except (ValueError, OSError, sqlite3.Error, subprocess.SubprocessError) as exc:
             print(f"Workspace check incomplete · {exc}", file=sys.stderr)

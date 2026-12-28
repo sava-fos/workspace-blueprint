@@ -59,6 +59,35 @@ def passages(text):
         rows.append(re.sub(r"^\s*(?:[-*+] )?\*\*[^*]+\*\*\s*", "", line))
 
 
+def outcome_checks(repo, *, grouped=False):
+    """List explicit questions only. A marker never establishes that its event occurred."""
+    # A handoff entered with --note can have a date before its label.
+    marker = re.compile(
+        r"^ {0,3}(?:[-+*] )?(?:\*\*\d{4}-\d{2}-\d{2}\*\* +)?\*\*Verify after[.:]?\*\*(?:\s|$)"
+    )
+    rows = []
+    folders = [repo / "now"] if grouped else [repo / "now", repo / "archive"]
+    for folder in folders:
+        if folder.is_symlink():
+            raise ValueError(f"Check linked task folder: {folder.name}")
+        for path in sorted(folder.glob("*/[0-9]*.md" if grouped else "*.md")):
+            if path.parent.is_symlink() or path.is_symlink() or not path.is_file():
+                raise ValueError("Check linked or unavailable task: " + str(path.relative_to(repo)))
+            body = path.read_text(encoding="utf-8")
+            if "**Verify after" not in body:
+                continue
+            lines = body.splitlines()
+            for start, end, _ in passages(body):
+                if not marker.match(lines[start - 1]):
+                    continue
+                text = " ".join(s.strip() for s in lines[start - 1:end])
+                where = f"{path.relative_to(repo)}:{start}"
+                rows.append(f"  {where} · {text}" if len(text) <= 600 else f"  {where}-{end} · Read full check")
+    if rows:
+        yield f"Outcome checks ({len(rows)}) · verify the event before reviewing the result"
+        yield from rows
+
+
 def index(text):
     locations = defaultdict(list)
     for start, end, body in passages(text):

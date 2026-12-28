@@ -27,6 +27,9 @@ branches and merge review.
 Keep the goal and current state easy to find. For long tasks, use the optional `**Current**` line
 to explain what works now, what the latest evidence changed and what remains open. Link the source.
 Keep one `**Next**` line with its conditions. Leave earlier findings in the handoff history.
+If an important result can only be checked later, add one `**Verify after**` line with the
+event, expected result and evidence source. When related work reveals the result, replace
+the line with the dated finding and its source. A pending check can stay with a closed task.
 Record confirmed choices in `decisions/` with source, date, scope and any stated reason.
 Include effective dates or an end condition for temporary exceptions. When reusing an example,
 say what it illustrates and verify current claims separately. Preserve exact wording when it matters.

@@ -84,6 +84,11 @@ the goal, current state, what the evidence showed and what remains unresolved. L
 evidence in the same line. Replacing the summary keeps the earlier version in the handoff
 log. Omit `--current` to leave it alone. Use `--note` for details you only need in the log.
 
+For an important result you can only observe later, add a line to the task or use
+`--note "**Verify after** the first event. Check the access log for successful step-free entry."`
+on a handoff. `python3 workspace.py distill` finds these lines even after closure. Once the
+result is known, replace the line with the dated finding and its source.
+
 To write `now/pilot.md` by hand, use the layout below with today’s date. Keep the next step
 and its conditions together on one `**Next**` line before the handoff. Other states are
 `Next`, `Waiting` and `Later`. Move completed tasks to `archive/` with their outcome.
